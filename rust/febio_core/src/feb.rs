@@ -271,7 +271,25 @@ fn read_mesh(
                         index(ids, nn[1], "discrete set")?,
                     ]);
                 }
-                m.discrete_sets.insert(name, pairs);
+                m.discrete_sets.push((name, pairs));
+            }
+            "SurfacePair" => {
+                let name = n.attribute("name").unwrap_or("").to_string();
+                let mut primary = String::new();
+                let mut secondary = String::new();
+                for c in n.children().filter(|c| c.is_element()) {
+                    // 2.5: <master surface="..."/>; 4.0: <primary>name</primary>
+                    let s = c
+                        .attribute("surface")
+                        .map(String::from)
+                        .unwrap_or_else(|| text_of(c).trim().to_string());
+                    match c.tag_name().name() {
+                        "master" | "primary" => primary = s,
+                        "slave" | "secondary" => secondary = s,
+                        _ => {}
+                    }
+                }
+                m.surface_pairs.insert(name, (primary, secondary));
             }
             "Nodes" => {}
             _ => {}

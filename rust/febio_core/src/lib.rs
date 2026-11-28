@@ -11,10 +11,23 @@
 //!
 //! 4.4: [`material`]: neo-Hookean and orthotropic elastic (Cauchy stress and spatial
 //! elasticity tensor), FEBio's formulations.
+//!
+//! 4.5: Holmes-Mow, fiber-exp-pow and solid mixtures with local element axes.
+//!
+//! 4.6: [`loadcurve`] (FEBio point curves), [`spring`] (linear and nonlinear springs of the
+//! `<Discrete>` section), [`surface`] (surface facets, follower pressure loads with
+//! FEBio's stiffness), [`rigid`] (rigid bodies: center of mass, rigid-node kinematics,
+//! fixed dofs, applied forces and moments). [`forces::internal_forces`] assembles the
+//! nodal internal forces of the solid elements.
 pub mod element;
 pub mod feb;
+pub mod forces;
+pub mod loadcurve;
 pub mod material;
 pub mod model;
+pub mod rigid;
+pub mod spring;
+pub mod surface;
 
 pub use feb::{read_file, read_str, Error};
 pub use model::{ElemType, ElementBlock, Material, Model, Node};

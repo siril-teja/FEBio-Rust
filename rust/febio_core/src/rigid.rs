@@ -1,0 +1,373 @@
+//! Rigid bodies (ROADMAP 4.6), as FEBio defines them (FEBioMech/FERigidBody.cpp,
+//! FERigidSolidDomain.cpp, FERigidSystem.cpp, FERigidSolver.cpp, FERigidForce.cpp).
+//!
+//! * Every `rigid body` material is one body. Its mass and center of mass come from its
+//!   elements, integrated with the elements' default rules (density * det J0 * w), unless
+//!   `center_of_mass` is given.
+//! * The nodes of its elements are rigid nodes: x = r_t + Q (X - r_0), with r_0, r_t the
+//!   reference and current center of mass and Q the body's unit quaternion.
+//! * Six degrees of freedom: translation of the center of mass and rotation (global axes).
+//!   `fixed` removes some; `force` loads them (bc x/y/z: force, Rx/Ry/Rz: moment about
+//!   the global axes, both not following the body).
+//! * Forces f_a acting on rigid nodes reduce to the resultant sum f_a and the moment
+//!   sum (x_a - r_t) × f_a about the current center of mass.
+use crate::element::{det3, ElementTraits};
+use crate::loadcurve::LoadCurves;
+use crate::model::{Model, Node};
+use crate::surface::cross;
+
+/// Unit quaternion (x, y, z, w), FEBio's quatd.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Quat {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub w: f64,
+}
+
+impl Quat {
+    pub const IDENTITY: Quat = Quat {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        w: 1.0,
+    };
+
+    /// rotation by `angle` about axis v (normalized here)
+    pub fn from_angle_axis(angle: f64, v: [f64; 3]) -> Quat {
+        let w = (angle * 0.5).cos();
+        let s = (angle * 0.5).sin();
+        let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        let u = if n != 0.0 {
+            [v[0] / n, v[1] / n, v[2] / n]
+        } else {
+            v
+        };
+        Quat {
+            x: u[0] * s,
+            y: u[1] * s,
+            z: u[2] * s,
+            w,
+        }
+    }
+
+    /// rotation vector (axis * angle)
+    pub fn from_rotation_vector(v: [f64; 3]) -> Quat {
+        let a = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        Quat::from_angle_axis(a, v)
+    }
+
+    /// Hamilton product self * q
+    pub fn mul(&self, q: &Quat) -> Quat {
+        Quat {
+            w: self.w * q.w - self.x * q.x - self.y * q.y - self.z * q.z,
+            x: self.w * q.x + self.x * q.w + self.y * q.z - self.z * q.y,
+            y: self.w * q.y + self.y * q.w + self.z * q.x - self.x * q.z,
+            z: self.w * q.z + self.z * q.w + self.x * q.y - self.y * q.x,
+        }
+    }
+
+    /// normalize (quatd::MakeUnit)
+    pub fn unit(&self) -> Quat {
+        let n = (self.w * self.w + self.x * self.x + self.y * self.y + self.z * self.z).sqrt();
+        if n != 0.0 {
+            Quat {
+                x: self.x / n,
+                y: self.y / n,
+                z: self.z / n,
+                w: self.w / n,
+            }
+        } else {
+            Quat { w: 1.0, ..*self }
+        }
+    }
+
+    /// rotate v (quatd::operator*(vec3d), for unit quaternions)
+    pub fn rotate(&self, r: &[f64; 3]) -> [f64; 3] {
+        let (x, y, z, w) = (self.x, self.y, self.z, self.w);
+        let qw = r[0] * x + r[1] * y + r[2] * z;
+        let qx = r[0] * w - r[1] * z + r[2] * y;
+        let qy = r[1] * w - r[2] * x + r[0] * z;
+        let qz = r[2] * w - r[0] * y + r[1] * x;
+        [
+            w * qx + x * qw + y * qz - z * qy,
+            w * qy + y * qw + z * qx - x * qz,
+            w * qz + z * qw + x * qy - y * qx,
+        ]
+    }
+}
+
+/// A rigid body.
+#[derive(Clone, Debug)]
+pub struct RigidBody {
+    /// index of its material in [`Model::materials`]
+    pub material: usize,
+    pub mass: f64,
+    /// reference center of mass
+    pub r0: [f64; 3],
+    /// current center of mass and rotation
+    pub rt: [f64; 3],
+    pub q: Quat,
+    /// fixed degrees of freedom: x, y, z, Rx, Ry, Rz
+    pub fixed: [bool; 6],
+    /// applied loads: (dof 0..6, value, load curve)
+    pub loads: Vec<(usize, f64, Option<i64>)>,
+}
+
+impl RigidBody {
+    /// current position of a rigid node with reference position x0
+    pub fn position(&self, x0: &[f64; 3]) -> [f64; 3] {
+        let a0 = [x0[0] - self.r0[0], x0[1] - self.r0[1], x0[2] - self.r0[2]];
+        let at = self.q.rotate(&a0);
+        [self.rt[0] + at[0], self.rt[1] + at[1], self.rt[2] + at[2]]
+    }
+
+    /// FEBio's rigid update from the converged state (rp, qp) and the increment du
+    /// (translation, rotation vector): r_t = r_p + du, Q = unit(dQ(du) Q_p)
+    pub fn update(&mut self, rp: [f64; 3], qp: Quat, du: [f64; 6]) {
+        self.rt = [rp[0] + du[0], rp[1] + du[1], rp[2] + du[2]];
+        let dq = Quat::from_rotation_vector([du[3], du[4], du[5]]);
+        self.q = dq.mul(&qp).unit();
+    }
+
+    /// generalized load (Fx, Fy, Fz, Mx, My, Mz) applied at time t
+    pub fn applied(&self, lcs: &LoadCurves, t: f64) -> Result<[f64; 6], String> {
+        let mut f = [0.0; 6];
+        for &(dof, v, lc) in &self.loads {
+            let s = match lc {
+                None => 1.0,
+                Some(id) => lcs
+                    .get(id)
+                    .ok_or_else(|| format!("unknown load curve {id}"))?
+                    .value(t),
+            };
+            f[dof] += v * s;
+        }
+        Ok(f)
+    }
+
+    /// resultant force and moment about the current center of mass of nodal forces f at
+    /// the body's nodes (current positions x)
+    pub fn resultant(&self, nodes: &[usize], x: &[[f64; 3]], f: &[[f64; 3]]) -> [f64; 6] {
+        let mut r = [0.0; 6];
+        for &a in nodes {
+            let arm = [
+                x[a][0] - self.rt[0],
+                x[a][1] - self.rt[1],
+                x[a][2] - self.rt[2],
+            ];
+            let m = cross(&arm, &f[a]);
+            for i in 0..3 {
+                r[i] += f[a][i];
+                r[3 + i] += m[i];
+            }
+        }
+        r
+    }
+}
+
+/// The rigid bodies of a model and its rigid nodes.
+#[derive(Clone, Debug, Default)]
+pub struct RigidSystem {
+    pub bodies: Vec<RigidBody>,
+    /// body of each node, if the node is rigid
+    pub node_body: Vec<Option<usize>>,
+}
+
+fn dof_of(s: &str) -> Result<usize, String> {
+    Ok(match s.trim() {
+        "x" | "Rx_dof" => 0,
+        "y" | "Ry_dof" => 1,
+        "z" | "Rz_dof" => 2,
+        "Rx" | "Ru" | "Ru_dof" => 3,
+        "Ry" | "Rv" | "Rv_dof" => 4,
+        "Rz" | "Rw" | "Rw_dof" => 5,
+        o => return Err(format!("bad rigid dof '{o}'")),
+    })
+}
+
+fn lc_of(n: &Node) -> Result<Option<i64>, String> {
+    match n.attr("lc") {
+        None => Ok(None),
+        Some(s) => s
+            .trim()
+            .parse()
+            .map(Some)
+            .map_err(|_| format!("bad lc '{s}'")),
+    }
+}
+
+impl RigidSystem {
+    pub fn from_model(m: &Model) -> Result<RigidSystem, String> {
+        let mut bodies: Vec<RigidBody> = Vec::new();
+        for (k, mat) in m.materials.iter().enumerate() {
+            if mat.kind == "rigid body" {
+                bodies.push(RigidBody {
+                    material: k,
+                    mass: 0.0,
+                    r0: [0.0; 3],
+                    rt: [0.0; 3],
+                    q: Quat::IDENTITY,
+                    fixed: [false; 6],
+                    loads: Vec::new(),
+                });
+            }
+        }
+        let mats: Vec<usize> = bodies.iter().map(|b| b.material).collect();
+        let body_of_mat = |k: usize| mats.iter().position(|&b| b == k);
+        let mut node_body = vec![None; m.node_count()];
+        let mut com = vec![[0.0; 3]; bodies.len()];
+        for blk in m.blocks.iter().filter(|b| b.kind.is_solid()) {
+            let Some(mk) = blk.material.as_deref().and_then(|s| m.material_index(s)) else {
+                continue;
+            };
+            let Some(bi) = body_of_mat(mk) else { continue };
+            let dens = m.materials[mk].param("density").unwrap_or(1.0);
+            let tr = ElementTraits::new(&blk.kind);
+            for e in 0..blk.len() {
+                let conn = blk.element(e);
+                for &a in conn {
+                    match node_body[a] {
+                        None => node_body[a] = Some(bi),
+                        Some(o) if o != bi => {
+                            return Err(format!(
+                                "node {} belongs to two rigid bodies",
+                                m.node_ids[a]
+                            ))
+                        }
+                        _ => {}
+                    }
+                }
+                let x0: Vec<[f64; 3]> = conn.iter().map(|&a| m.nodes[a]).collect();
+                for g in 0..tr.gauss_points() {
+                    let dm = dens * det3(&tr.jacobian(&x0, g)) * tr.weights[g];
+                    bodies[bi].mass += dm;
+                    for (a, h) in tr.h[g].iter().enumerate() {
+                        for i in 0..3 {
+                            com[bi][i] += x0[a][i] * h * dm;
+                        }
+                    }
+                }
+            }
+        }
+        for (b, c) in bodies.iter_mut().zip(&com) {
+            let given = m.materials[b.material]
+                .tree
+                .child("center_of_mass")
+                .map(|n| {
+                    let v: Vec<f64> = n
+                        .text
+                        .split(',')
+                        .filter_map(|s| s.trim().parse().ok())
+                        .collect();
+                    v
+                });
+            b.r0 = match given {
+                Some(v) if v.len() == 3 => [v[0], v[1], v[2]],
+                Some(_) => return Err("bad center_of_mass".to_string()),
+                None if b.mass != 0.0 => [c[0] / b.mass, c[1] / b.mass, c[2] / b.mass],
+                None => *c,
+            };
+            b.rt = b.r0;
+        }
+        let mut rs = RigidSystem { bodies, node_body };
+        rs.read_bcs(m)?;
+        Ok(rs)
+    }
+
+    fn body(&self, m: &Model, key: &str) -> Result<usize, String> {
+        let mk = m
+            .material_index(key)
+            .ok_or_else(|| format!("unknown rigid material {key}"))?;
+        self.bodies
+            .iter()
+            .position(|b| b.material == mk)
+            .ok_or_else(|| format!("material {key} is not a rigid body"))
+    }
+
+    /// fixed dofs and applied forces and moments: 2.5 `<Boundary><rigid_body mat>`,
+    /// 4.0 `<Rigid>` `rigid_fixed`, `rigid_force`, `rigid_moment`
+    fn read_bcs(&mut self, m: &Model) -> Result<(), String> {
+        if let Some(sec) = m.section("Boundary") {
+            for rb in sec.children_named("rigid_body") {
+                let b = self.body(m, rb.attr("mat").ok_or("rigid_body without mat")?)?;
+                for c in &rb.children {
+                    let dof = dof_of(c.attr("bc").ok_or("rigid_body entry without bc")?)?;
+                    match c.name.as_str() {
+                        "fixed" => self.bodies[b].fixed[dof] = true,
+                        "force" => {
+                            if c.attr("type").is_some_and(|t| t != "load") {
+                                return Err("rigid follower/target forces not supported".into());
+                            }
+                            let v = c.value().ok_or("rigid force: not a number")?;
+                            self.bodies[b].loads.push((dof, v, lc_of(c)?));
+                        }
+                        o => return Err(format!("rigid_body <{o}> not supported")),
+                    }
+                }
+            }
+        }
+        if let Some(sec) = m.section("Rigid") {
+            for c in &sec.children {
+                let ty = c.attr("type").unwrap_or("");
+                let rb = c
+                    .child("rb")
+                    .map(|n| n.text.clone())
+                    .ok_or("rigid entry without rb")?;
+                let b = self.body(m, &rb)?;
+                match (c.name.as_str(), ty) {
+                    ("rigid_bc", "rigid_fixed") => {
+                        for d in ["Rx_dof", "Ry_dof", "Rz_dof", "Ru_dof", "Rv_dof", "Rw_dof"] {
+                            if c.child(d).is_some_and(|n| n.text.trim() == "1") {
+                                self.bodies[b].fixed[dof_of(d)?] = true;
+                            }
+                        }
+                    }
+                    ("rigid_load", "rigid_force") | ("rigid_load", "rigid_moment") => {
+                        if c.child("load_type")
+                            .is_some_and(|n| !matches!(n.text.trim(), "0" | "LOAD"))
+                        {
+                            return Err("rigid follower/target loads not supported".into());
+                        }
+                        // 4.0 names: rigid_force dof Rx/Ry/Rz (translations),
+                        // rigid_moment dof Ru/Rv/Rw (or their enum indices)
+                        let d = c.child("dof").ok_or("rigid load without dof")?;
+                        let dof = match (ty, d.text.trim()) {
+                            ("rigid_force", "Rx" | "0") => 0,
+                            ("rigid_force", "Ry" | "1") => 1,
+                            ("rigid_force", "Rz" | "2") => 2,
+                            ("rigid_moment", "Ru" | "0") => 3,
+                            ("rigid_moment", "Rv" | "1") => 4,
+                            ("rigid_moment", "Rw" | "2") => 5,
+                            (_, o) => return Err(format!("bad {ty} dof '{o}'")),
+                        };
+                        let v = c.child("value").ok_or("rigid load without value")?;
+                        let val = v.value().ok_or("rigid load value: not a number")?;
+                        self.bodies[b].loads.push((dof, val, lc_of(v)?));
+                    }
+                    (n, t) => return Err(format!("<{n} type=\"{t}\"> not supported")),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// nodes of body b
+    pub fn nodes(&self, b: usize) -> Vec<usize> {
+        self.node_body
+            .iter()
+            .enumerate()
+            .filter(|(_, nb)| **nb == Some(b))
+            .map(|(a, _)| a)
+            .collect()
+    }
+
+    /// place all rigid nodes: x[a] = r_t + Q (X_a - r_0)
+    pub fn place_nodes(&self, x0: &[[f64; 3]], x: &mut [[f64; 3]]) {
+        for (a, nb) in self.node_body.iter().enumerate() {
+            if let Some(b) = nb {
+                x[a] = self.bodies[*b].position(&x0[a]);
+            }
+        }
+    }
+}
