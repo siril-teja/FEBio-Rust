@@ -12,6 +12,18 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [1.8.0] - 2026-11-28
+
+### Added
+- **Rust FE core: annulus materials** (ROADMAP 4.5), in `febio_core::material`.
+  - Holmes–Mow ground matrix.
+  - Tension-only fiber-exp-pow fibers (including the optional shear term), with fiber directions as `angles`, `vector` or `cylindrical`, following FEBio's generators including its quaternion construction.
+  - Solid mixtures with `local` element axes (FEMat3dLocalElementMap); components inherit the mixture's axes.
+  - The material interface now takes a material point (local axes and reference position), since cylindrical fibers depend on the point's position.
+  - **Unit tests:** tangents of Holmes–Mow, fibers and the full annulus mixture against a finite-difference Truesdell rate; tension-only fibers; local axes of a rotated element; the cylindrical fiber direction.
+  - **Check against C++ FEBio:** every deformable element of 59F L4–L5, 49F L4–L5 and 49F L1–L5 tet10 is now covered (156,604 of 165,430; the rest are rigid bodies, item 4.6). Stress agrees to 3.2e-6 relative on elements above 1% of the peak stress and to 9e-8 of the peak everywhere, at 2 and 40 steps.
+  - `febinfo` lists the materials the core cannot build yet.
+
 ## [1.7.1] - 2026-11-28
 
 ### Documentation
