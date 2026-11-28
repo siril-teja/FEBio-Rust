@@ -12,6 +12,35 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [1.10.0] - 2026-11-28
+
+### Added
+- **Rust FE core: sliding-elastic contact** (ROADMAP 4.7), in `febio_core::contact`. This is FEBio's frictionless `sliding-elastic` interface, `sliding-tension-compression` in 2.5 files, used by 49F L4–L5 hybrid and 49F L1–L5 hex.
+  - **Projection:** each integration point projects along its normal with FEBio's octree search (5 levels, 32 facets per leaf, search radius) and its ray–facet intersection (quad4, tri3).
+    - A point keeps its previous facet while the ray still hits it within `search_tol`, as FEBio does.
+  - **Gap and pressure:** gap g = ν·(x − q), and pressure ⟨λ + ε g⟩.
+    - Two-pass contact adds the opposite surface's pressure, interpolated at the projection.
+    - Auto penalty: the parent element's 1/(n·C⁻¹·n) × area / volume at the reference state.
+  - **Forces, stiffness and augmentation:**
+    - Contact forces.
+    - FEBio's frictionless slip stiffness.
+    - Augmented-Lagrangian updates and FEBio's convergence test.
+  - **Not yet supported:** friction, node relocation, smooth augmentation, flipped and shell surfaces. These are refused when read.
+  - **Fix to the 4.6 reader:** 2.5's `slave` surface is FEBio's primary surface and `master` the secondary one. 4.6 had them swapped.
+  - **Unit tests:**
+    - Projection, gap and pressure of a penetrating and a separated pair.
+    - Equal and opposite contact forces equal to pressure × area.
+    - Stiffness against finite differences at zero gap, where FEBio's frictionless stiffness is exact.
+    - Augmentation and release.
+    - Reading and auto penalty: E·A/V for neo-Hookean blocks.
+  - **Check against C++ FEBio:** new `ccheck` example and `rust/bench/core/ccheck.py`, run in CI.
+    - Model: a curved block pressed and slid against a block with a misaligned mesh. Two-pass, auto penalty, penalty contact, tight tolerances; 130 of 145 facets in contact.
+    - Every facet's contact gap and pressure (FEBio face data) agree to 1.1e-11 relative.
+    - Equilibrium f_int = f_contact at the contact nodes holds to 8.6e-9 of the largest contact force. FEBio's own residual elsewhere is 1.5e-9.
+    - With `--finley`, also 49F L4–L5 hybrid in extension (moment reversed so the facets engage; 10 steps, tight tolerances, several minutes, not in CI). Over all 384 facets, gap agrees to 2.3e-12 and pressure to 1.5e-10, and contact-node equilibrium holds to 4.2e-8.
+    - Augmented-Lagrangian runs can't be compared, because FEBio doesn't log its multipliers.
+  - `febinfo` reports sliding-elastic interfaces and lists other contact types as unsupported.
+
 ## [1.9.0] - 2026-11-28
 
 ### Added

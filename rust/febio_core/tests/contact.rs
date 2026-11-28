@@ -1,0 +1,223 @@
+//! Sliding-elastic contact tests (ROADMAP 4.7).
+#![allow(clippy::needless_range_loop)]
+use febio_core::contact::{ContactSurface, SlidingElastic, SlidingElasticParams};
+use febio_core::model::ElemType;
+use febio_core::read_str;
+
+fn close(a: f64, b: f64, tol: f64) -> bool {
+    (a - b).abs() <= tol * (1.0 + a.abs().max(b.abs()))
+}
+
+/// rotate a point about an arbitrary axis so that nothing is axis-aligned
+fn rot(p: [f64; 3]) -> [f64; 3] {
+    let (a, b) = (0.4f64, -0.7f64);
+    let (ca, sa, cb, sb) = (a.cos(), a.sin(), b.cos(), b.sin());
+    let q = [p[0], ca * p[1] - sa * p[2], sa * p[1] + ca * p[2]];
+    [cb * q[0] + sb * q[2], q[1], -sb * q[0] + cb * q[2]]
+}
+
+/// primary: unit quad (nodes 0-3) facing +z at z = 0; secondary: a larger quad (nodes
+/// 4-7) facing -z at height h, shifted in-plane
+fn pair(h: f64) -> (SlidingElastic, Vec<[f64; 3]>) {
+    let x: Vec<[f64; 3]> = vec![
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [-0.3, -0.2, h],
+        [-0.25, 1.4, h],
+        [1.3, 1.3, h],
+        [1.2, -0.3, h],
+    ]
+    .into_iter()
+    .map(rot)
+    .collect();
+    let primary = ContactSurface::new("p", &[(ElemType::Quad4, vec![0, 1, 2, 3])]).unwrap();
+    let secondary = ContactSurface::new("s", &[(ElemType::Quad4, vec![4, 5, 6, 7])]).unwrap();
+    let mut c = SlidingElastic {
+        name: "c".into(),
+        params: SlidingElasticParams {
+            penalty: 2.0,
+            search_radius: 1.0,
+            ..Default::default()
+        },
+        primary,
+        secondary,
+    };
+    for s in [&mut c.primary, &mut c.secondary] {
+        for p in s.pts.iter_mut().flatten() {
+            p.epsn = 1.5;
+        }
+    }
+    (c, x)
+}
+
+#[test]
+fn projection_gap_and_forces() {
+    // secondary 0.05 below the primary along its normal: penetration g = 0.05
+    let (mut c, x) = pair(-0.05);
+    c.update(&x);
+    let n = rot([0.0, 0.0, 1.0]);
+    for p in c.primary.pts.iter().flatten() {
+        assert!(p.pme == Some(0));
+        assert!(close(p.gap, 0.05, 1e-12), "{}", p.gap);
+        for i in 0..3 {
+            assert!(close(p.nu[i], n[i], 1e-14));
+        }
+        // pressure eps g with eps = 2 * 1.5
+        assert!(close(p.ln, 3.0 * 0.05, 1e-12));
+    }
+    let mut f = vec![[0.0; 3]; 8];
+    c.add_forces(&x, &mut f);
+    // primary pushed back along -n with p * area, secondary the opposite
+    for i in 0..3 {
+        let fp: f64 = (0..4).map(|a| f[a][i]).sum();
+        let fs: f64 = (4..8).map(|a| f[a][i]).sum();
+        assert!(close(fp, -0.15 * n[i], 1e-12), "{i}: {fp}");
+        assert!(close(fs, 0.15 * n[i], 1e-12));
+    }
+    // separated (secondary above the primary): no pressure, negative gap reported
+    let (mut c, x) = pair(0.05);
+    c.update(&x);
+    for p in c.primary.pts.iter().flatten() {
+        assert!(p.pme.is_none() && p.ln == 0.0);
+        assert!(close(p.gap, -0.05, 1e-12));
+    }
+}
+
+#[test]
+fn stiffness_matches_finite_differences_at_zero_gap() {
+    // surfaces touching (g = 0) with a Lagrange multiplier: FEBio's frictionless
+    // stiffness (knmult = 0) is exact there
+    let (mut c, mut x) = pair(0.0);
+    // warp the secondary in-plane only, keep it flat
+    x[6] = rot([1.35, 1.25, 0.0]);
+    for p in c.primary.pts.iter_mut().flatten() {
+        p.lmd = 0.7;
+    }
+    let lmd = c.clone();
+    c.update(&x);
+    let ks = c.stiffness(&x);
+    assert_eq!(ks.len(), 4);
+    let nodes = ks[0].0.clone();
+    assert_eq!(nodes, vec![0, 1, 2, 3, 4, 5, 6, 7]);
+    let mut k = vec![vec![0.0; 24]; 24];
+    for (_, ke) in &ks {
+        for i in 0..24 {
+            for j in 0..24 {
+                k[i][j] += ke[i][j];
+            }
+        }
+    }
+    let forces = |x: &[[f64; 3]]| {
+        let mut c = lmd.clone();
+        c.update(x);
+        let mut f = vec![[0.0; 3]; 8];
+        c.add_forces(x, &mut f);
+        f
+    };
+    let h = 1e-7;
+    for b in 0..8 {
+        for j in 0..3 {
+            let (mut xp, mut xm) = (x.clone(), x.clone());
+            xp[b][j] += h;
+            xm[b][j] -= h;
+            let (fp, fm) = (forces(&xp), forces(&xm));
+            for a in 0..8 {
+                for i in 0..3 {
+                    let fd = -(fp[a][i] - fm[a][i]) / (2.0 * h);
+                    let kk = k[3 * a + i][3 * b + j];
+                    assert!((kk - fd).abs() < 1e-6, "K[{a}{i}][{b}{j}] = {kk}, fd {fd}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn augmentation_updates_multipliers_and_releases() {
+    let (mut c, x) = pair(-0.05);
+    c.params.laugon = true;
+    c.params.tolerance = 0.2;
+    c.update(&x);
+    // first augmentation: lambda = eps g = 0.15 everywhere, relative change 1 > 0.2
+    assert!(!c.augment(0, &x));
+    for p in c.primary.pts.iter().flatten() {
+        assert!(close(p.lmd, 0.15, 1e-12));
+    }
+    // second: lambda = 0.3, change (0.09 - 0.0225) / 0.09 = 0.75
+    assert!(!c.augment(1, &x));
+    // at maxaug the augmentations stop
+    c.params.maxaug = 2;
+    assert!(c.augment(2, &x));
+    // separating: lambda + eps g < 0 releases the point
+    let (_, xs) = pair(1.0);
+    let mut d = c.clone();
+    d.update(&xs);
+    assert!(d
+        .primary
+        .pts
+        .iter()
+        .flatten()
+        .all(|p| p.pme.is_none() && p.lmd == 0.0));
+}
+
+const MODEL: &str = r#"<?xml version="1.0" encoding="ISO-8859-1"?>
+<febio_spec version="2.5">
+  <Material>
+    <material id="1" name="soft" type="neo-Hookean"><E>10</E><v>0.25</v></material>
+  </Material>
+  <Geometry>
+    <Nodes>
+      <node id="1">0,0,0</node><node id="2">1,0,0</node><node id="3">1,1,0</node><node id="4">0,1,0</node>
+      <node id="5">0,0,1</node><node id="6">1,0,1</node><node id="7">1,1,1</node><node id="8">0,1,1</node>
+      <node id="9">0,0,1.5</node><node id="10">1,0,1.5</node><node id="11">1,1,1.5</node><node id="12">0,1,1.5</node>
+      <node id="13">0,0,3.5</node><node id="14">1,0,3.5</node><node id="15">1,1,3.5</node><node id="16">0,1,3.5</node>
+    </Nodes>
+    <Elements type="hex8" mat="1" name="lower"><elem id="1">1,2,3,4,5,6,7,8</elem></Elements>
+    <Elements type="hex8" mat="1" name="upper"><elem id="2">9,10,11,12,13,14,15,16</elem></Elements>
+    <Surface name="top"><quad4 id="1">5,6,7,8</quad4></Surface>
+    <Surface name="bottom"><quad4 id="1">9,12,11,10</quad4></Surface>
+    <SurfacePair name="pair"><master surface="bottom"/><slave surface="top"/></SurfacePair>
+  </Geometry>
+  <Contact>
+    <contact type="sliding-tension-compression" name="c1" surface_pair="pair">
+      <laugon>1</laugon><tolerance>0.2</tolerance><penalty>0.5</penalty><auto_penalty>1</auto_penalty>
+      <two_pass>1</two_pass><search_tol>0.01</search_tol><search_radius>0.01</search_radius>
+      <seg_up>0</seg_up><tension>0</tension><minaug>0</minaug><maxaug>10</maxaug>
+    </contact>
+  </Contact>
+</febio_spec>"#;
+
+#[test]
+fn reads_interfaces_and_auto_penalty() {
+    let m = read_str(MODEL).unwrap();
+    let mut c = SlidingElastic::from_model(&m).unwrap();
+    assert_eq!(c.len(), 1);
+    let c = &mut c[0];
+    assert_eq!(
+        (c.primary.name.as_str(), c.secondary.name.as_str()),
+        ("top", "bottom")
+    );
+    assert!(c.params.laugon && c.params.two_pass && c.params.auto_penalty);
+    assert_eq!(c.params.penalty, 0.5);
+    c.init_penalty(&m).unwrap();
+    // isotropic: 1 / (n C^-1 n) = E; area / volume = 1 (lower cube) and 1/2 (upper block)
+    for p in c.primary.pts.iter().flatten() {
+        assert!(close(p.epsn, 10.0, 1e-12), "{}", p.epsn);
+    }
+    for p in c.secondary.pts.iter().flatten() {
+        assert!(close(p.epsn, 5.0, 1e-12), "{}", p.epsn);
+    }
+    // the surfaces are 0.5 apart: projections beyond the search radius are not found
+    c.update(&m.nodes);
+    assert!(c
+        .primary
+        .pts
+        .iter()
+        .flatten()
+        .all(|p| p.pme.is_none() && p.gap == 0.0));
+    // unsupported options are refused
+    let bad = MODEL.replace("<tension>0</tension>", "<fric_coeff>0.2</fric_coeff>");
+    assert!(SlidingElastic::from_model(&read_str(&bad).unwrap()).is_err());
+}

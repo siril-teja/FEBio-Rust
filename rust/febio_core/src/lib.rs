@@ -19,6 +19,11 @@
 //! FEBio's stiffness), [`rigid`] (rigid bodies: center of mass, rigid-node kinematics,
 //! fixed dofs, applied forces and moments). [`forces::internal_forces`] assembles the
 //! nodal internal forces of the solid elements.
+//!
+//! 4.7: [`contact`]: FEBio's frictionless sliding-elastic contact (projection with FEBio's
+//! octree search, gap, auto penalty, two-pass pressures, forces, stiffness, augmented
+//! Lagrangian updates).
+pub mod contact;
 pub mod element;
 pub mod feb;
 pub mod forces;

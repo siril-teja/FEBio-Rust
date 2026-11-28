@@ -59,6 +59,23 @@ fn main() {
         Ok(p) => println!("pressure loads {}", p.len()),
         Err(e) => println!("unsupported: pressure loads: {e}"),
     }
+    // contact (4.7): sliding-elastic; other contact types are listed as unsupported
+    match febio_core::contact::SlidingElastic::from_model(&m) {
+        Ok(c) => println!("sliding-elastic interfaces {}", c.len()),
+        Err(e) => println!("unsupported: sliding-elastic: {e}"),
+    }
+    if let Some(sec) = m.section("Contact") {
+        let mut other: std::collections::BTreeMap<&str, usize> = Default::default();
+        for c in sec.children_named("contact") {
+            let ty = c.attr("type").unwrap_or("");
+            if ty != "sliding-elastic" && ty != "sliding-tension-compression" {
+                *other.entry(ty).or_default() += 1;
+            }
+        }
+        for (ty, k) in other {
+            println!("unsupported: {k} contact interfaces: {ty}");
+        }
+    }
     match febio_core::rigid::RigidSystem::from_model(&m) {
         Ok(r) => println!(
             "rigid bodies {}, rigid nodes {}",
