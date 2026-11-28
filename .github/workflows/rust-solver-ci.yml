@@ -112,7 +112,7 @@ jobs:
             --threads 2 --tol 1e-9 --json ci_regression.json --md ci_regression.md; reg=$?
           wait $smoke; sm=$?
           wait $jc; jk=$?
-          cat ci_smoke.log; tail -5 jcheck.log
+          cat ci_smoke.log; tail -n 20 jcheck.log
           exit $(( reg || sm || jk ))
       - name: Summary
         if: always() && github.event_name != 'push'

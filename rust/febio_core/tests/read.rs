@@ -55,7 +55,7 @@ fn reads_spec_2_5() {
     assert_eq!(b.element(1), &[1, 2, 3, 4]);
     assert_eq!(m.node_sets["bottom"], vec![0, 1]);
     assert_eq!(m.surfaces["top"], vec![(ElemType::Tri3, vec![1, 2, 3])]);
-    assert_eq!(m.discrete_sets["spring"], vec![[0, 4]]);
+    assert_eq!(m.discrete_set("spring").unwrap(), &[[0, 4]][..]);
     assert_eq!(m.materials[0].param("E"), Some(3.4));
     assert_eq!(m.discrete_materials[0].kind, "linear spring");
     assert_eq!(

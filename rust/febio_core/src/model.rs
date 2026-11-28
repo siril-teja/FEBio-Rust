@@ -173,8 +173,13 @@ pub struct Model {
     pub node_sets: BTreeMap<String, Vec<usize>>,
     /// named surfaces: facets (type and 0-based node indices)
     pub surfaces: BTreeMap<String, Vec<(ElemType, Vec<usize>)>>,
-    /// discrete sets (springs): pairs of 0-based node indices
-    pub discrete_sets: BTreeMap<String, Vec<[usize; 2]>>,
+    /// discrete sets (springs), in file order: name and pairs of 0-based node indices.
+    /// Names need not be unique; FEBio resolves a name to the first set (see
+    /// [`Model::discrete_set`]).
+    pub discrete_sets: Vec<(String, Vec<[usize; 2]>)>,
+    /// named surface pairs (contact): (primary, secondary) surface names
+    /// (2.5 `master`/`slave`, 4.0 `primary`/`secondary`)
+    pub surface_pairs: BTreeMap<String, (String, String)>,
     /// solid / rigid materials (`Material` section)
     pub materials: Vec<Material>,
     /// discrete (spring) materials (`Discrete` section)
@@ -196,5 +201,25 @@ impl Model {
     }
     pub fn section(&self, name: &str) -> Option<&Node> {
         self.sections.iter().find(|s| s.name == name)
+    }
+    /// the first discrete set with this name (FEBio's FEMesh::FindDiscreteSet)
+    pub fn discrete_set(&self, name: &str) -> Option<&[[usize; 2]]> {
+        self.discrete_sets
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, p)| p.as_slice())
+    }
+    /// a material referenced by a `.feb` file: by id (2.5 `mat` attribute) or by name
+    /// (4.0); returns its index in [`Model::materials`]
+    pub fn material_index(&self, key: &str) -> Option<usize> {
+        let key = key.trim();
+        self.materials
+            .iter()
+            .position(|m| m.id.map(|i| i.to_string()).as_deref() == Some(key))
+            .or_else(|| {
+                self.materials
+                    .iter()
+                    .position(|m| m.name.as_deref() == Some(key))
+            })
     }
 }

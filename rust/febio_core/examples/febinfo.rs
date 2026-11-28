@@ -34,7 +34,8 @@ fn main() {
                     || x.name.as_deref() == Some(k.as_str())
             })
         });
-        if let Some(mat) = mat {
+        // rigid elements are handled by the rigid system (4.6)
+        if let Some(mat) = mat.filter(|x| x.kind != "rigid body") {
             if let Err(e) = febio_core::material::from_model(mat) {
                 *unsupported.entry(e).or_default() += b.len();
             }
@@ -42,5 +43,28 @@ fn main() {
     }
     for (e, n) in &unsupported {
         println!("unsupported: {n} elements: {e}");
+    }
+    // load curves, springs, pressure loads and rigid bodies (4.6)
+    match febio_core::loadcurve::LoadCurves::from_model(&m) {
+        Ok(lcs) => {
+            println!("load curves {}", lcs.curves.len());
+            match febio_core::spring::Springs::from_model(&m, &lcs) {
+                Ok(s) => println!("springs {}", s.springs.len()),
+                Err(e) => println!("unsupported: springs: {e}"),
+            }
+        }
+        Err(e) => println!("unsupported: load curves: {e}"),
+    }
+    match febio_core::surface::PressureLoad::from_model(&m) {
+        Ok(p) => println!("pressure loads {}", p.len()),
+        Err(e) => println!("unsupported: pressure loads: {e}"),
+    }
+    match febio_core::rigid::RigidSystem::from_model(&m) {
+        Ok(r) => println!(
+            "rigid bodies {}, rigid nodes {}",
+            r.bodies.len(),
+            r.node_body.iter().filter(|b| b.is_some()).count()
+        ),
+        Err(e) => println!("unsupported: rigid bodies: {e}"),
     }
 }

@@ -12,6 +12,42 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [1.9.0] - 2026-11-28
+
+### Added
+- **Rust FE core: rigid bodies, nonlinear springs and pressure loads** (ROADMAP 4.6), following FEBio's definitions.
+  - `loadcurve`: FEBio's point curves.
+    - Interpolation: linear, step, smooth and smooth-step.
+    - Extend modes: constant, extrapolate, repeat and repeat offset.
+    - Derivatives use FEBio's finite differences.
+    - Read from 2.5 `loadcurve` and 4.0 `load_controller`.
+  - `spring`: linear and nonlinear springs from `<Discrete>`, with their force and stiffness.
+    - A `discrete` entry uses the first discrete set of that name, as FEBio does. 59F L4–L5 names two sets `ITL_L45`, and FEBio uses the first for both.
+  - `surface`: follower pressure loads, with FEBio's symmetric (default) and non-symmetric stiffness.
+    - Facet rules are those FEBio uses for loaded surfaces: quad4 2×2, tri3 3 points, tri6 7 points.
+  - `rigid`: rigid bodies.
+    - Center of mass and mass are computed from the rigid elements.
+    - Rigid-node kinematics use FEBio's quaternion update.
+    - Supports fixed dofs, applied forces and moments (2.5 `<Boundary>`, 4.0 `<Rigid>`), and resultants about the center of mass.
+  - `forces`: nodal internal forces of the solid elements.
+  - The reader now keeps discrete sets in file order and reads surface pairs.
+  - **Unit tests:**
+    - Load-curve interpolation and extension.
+    - Spring and pressure stiffness against finite differences.
+    - Pressure resultant equals pressure × area for quad4, tri3 and tri6.
+    - FEBio's symmetric pressure stiffness is the symmetric part of the exact one.
+    - Rigid composition of rotations and node placement.
+    - Parsing of a model with all of the above.
+  - **Check against C++ FEBio** (new `fcheck` example, run by `rust/bench/core/jcheck.py` and in CI), on 59F L4–L5, 49F L4–L5 and 49F L1–L5 tet10 at 2 and 40 steps:
+    - Rigid center of mass: ≤ 3e-12 of the model size.
+    - Rigid-node positions: ≤ 2e-9 of the largest displacement.
+    - Nodal internal forces of solids and springs at every deformable node: ≤ 4.1e-7 of the largest nodal force, and ≤ 1e-6 of the largest spring force at the spring nodes (`Rx;Ry;Rz` log data).
+    - Rigid-body reaction forces and moments: ≤ 1e-8 of the gross nodal force and moment.
+    - Pressure loads are in equilibrium with the internal forces at the loaded nodes to ≤ 1.1e-5 of the largest pressure force. This is at or below FEBio's own residual elsewhere.
+    - A bug found by this check and fixed before release: tri6 pressure surfaces used the 3-point rule, which left a residual of 3.9e-4.
+    - Known limit of the 4.5 stress check: on 49F L1–L5 tet10 at 40 steps, stress differs by 2.7e-5 on elements above 1% of the peak (5e-7 of the peak), above the 1e-5 limit. J differs by 2.6e-10 there, consistent with rounding in the 12-digit displacements at the larger strains. CI runs 1 step.
+  - `febinfo` reports load curves, springs, pressure loads and rigid bodies.
+
 ## [1.8.0] - 2026-11-28
 
 ### Added
