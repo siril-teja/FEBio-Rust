@@ -12,6 +12,33 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [1.12.0] - 2026-11-28
+
+### Added
+- **Rust FE core: node-on-facet contact**, FEBio's `sliding-node-on-facet` (`sliding_with_gaps` in 2.5 files), frictionless, in the new `febio_core::node_facet`. It is used by 49F L1–L5 hybrid, the last Finley model that had a component the core could not build. All 16 Finley models now use only components the core supports.
+  - **Projection:** FEBio's closest-point projection (closest node, then its facets, then FEBio's special cases: a wider patch, the edges at the closest node, the node itself). A node keeps its facet while the projection stays inside it.
+  - **Gap and normal:** gap g = −ν·(x − q), with ν the secondary normal. Separated nodes keep their projection.
+  - **Integration:** nodal, on the reference surface (FEBio's quad4/tri3 nodal rules).
+  - **Stiffness:** FEBio's frictionless consistent stiffness, including the curvature terms scaled by `knmult`.
+  - **Augmentation:** gap- and multiplier-norm convergence.
+  - **Pressures:** reported per node, with the two-pass term.
+  - **Auto penalty:** a node's penalty is the mean of its facets'. Facet areas use the surface's nodal rule, as FEBio's `FaceArea` does; `contact::auto_penalty_facet` takes that rule.
+  - **Not yet supported:** friction and tri6 facets.
+  - **Unit tests:**
+    - Projection, gap and force (pressure × area) for penetrating and separated pairs.
+    - Stiffness against finite differences: 1e-7 on tri3 facets. On quads it is limited to ~1e-5 by FEBio's closest-point tolerance, which the port reproduces.
+    - Augmentation.
+    - Reading and auto penalty.
+  - **Check against C++ FEBio** (`ccheck.py`, CI): the two-block model with node-on-facet contact (two-pass, auto penalty, 137 of 145 facets in contact).
+    - Gap agrees to 9.4e-12, pressure to 8e-8, and contact-node equilibrium to 2.6e-7.
+    - FEBio's quad closest-point projection stops at a 1e-5 Newton step from a starting point carried over between iterations. Its (r, s) are therefore within ~1e-5 of the converged ones, which bounds the pressure (two-pass interpolation) and force-split comparisons. These checks use limits of 1e-6 and 1e-5; gap stays at 1e-9.
+    - With `--finley` (not in CI), 49F L1–L5 hybrid as loaded: 8 interfaces, 18 facets in contact at t = 10, penalty, tight tolerances.
+      - In-contact gaps agree to 2.8e-6 and pressures to 1.9e-7.
+      - Contact-node equilibrium is 8e-4 of the largest contact force (internal-force data noise 4e-7). The worst nodes project within 2% of a facet edge, where FEBio keeps a node's previous facet within `search_tol` and splits the force differently among the secondary nodes.
+      - Separated nodes far from contact (no force) project differently for the same reason.
+      - This model uses data-limited gates (1e-5, 1e-6, 1e-3).
+  - `febinfo` reports node-on-facet interfaces.
+
 ## [1.11.0] - 2026-11-28
 
 ### Added

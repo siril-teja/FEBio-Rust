@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Check the Rust FE core's sliding contact (ROADMAP 4.7 sliding-elastic, 4.8 sliding2)
-against C++ FEBio.
+"""Check the Rust FE core's sliding contact (ROADMAP 4.7 sliding-elastic, 4.8 sliding2,
+node-on-facet `sliding_with_gaps`) against C++ FEBio.
 
 Model: two neo-Hookean blocks. The lower block (fixed at its base) has a curved top; the
 upper block, meshed so its nodes do not line up with the lower ones, is pushed down onto
 it and slid sideways (prescribed displacement of its top face). The contact interface is
-two-pass with auto penalty; four variants: sliding-elastic and sliding2, each on hex8
-(quad4 contact facets) and tet10 (tri6 facets). FEBio runs them with penalty contact and
+two-pass with auto penalty; five variants: sliding-elastic and sliding2, each on hex8
+(quad4 contact facets) and tet10 (tri6 facets), and node-on-facet on hex8. FEBio runs them with penalty contact and
 tight convergence tolerances. From FEBio's 12-digit displacements of every step (projections carry over
 from one state to the next, as in FEBio) the Rust core recomputes every facet's contact
 gap and pressure (FEBio's `contact gap` / `contact pressure` face data) and checks
@@ -18,7 +18,8 @@ in contact, depend on FEBio's Lagrange multipliers, which FEBio does not log. Th
 augmentation is covered by the unit tests (rust/febio_core/tests/contact.rs).
 
 With --finley, also 49F L4-L5 hybrid (sliding-elastic facet contact; in extension, its
-moment reversed so that the facets engage) and 49F L4-L5 hex (sliding2; as loaded) of
+moment reversed so that the facets engage), 49F L4-L5 hex (sliding2; as loaded) and 49F
+L1-L5 hybrid (sliding_with_gaps, node-on-facet; as loaded) of
 Finley et al. (2018), penalty contact, tight tolerances, 10 steps: slow (several minutes
 each), not run in CI.
 
@@ -195,11 +196,17 @@ def blocks_model(n, prefix, contact="sliding-elastic", elem="hex8", steps=5):
     w('<bc name="px" type="prescribed displacement" node_set="top"><dof>x</dof><value lc="1">0.04</value><relative>0</relative></bc>')
     w('<bc name="py" type="zero displacement" node_set="top"><y_dof>1</y_dof></bc>')
     w('</Boundary>')
-    common = ('<laugon>PENALTY</laugon><tolerance>0.2</tolerance><gaptol>0</gaptol>'
-              '<penalty>1</penalty><auto_penalty>1</auto_penalty><two_pass>1</two_pass>'
-              '<search_tol>0.01</search_tol><search_radius>0.2</search_radius><seg_up>0</seg_up>'
-              '<minaug>0</minaug><maxaug>10</maxaug>')
-    extra = '<symmetric_stiffness>1</symmetric_stiffness>' if s2 else '<tension>0</tension>'
+    if contact == "sliding-node-on-facet":
+        common = ('<laugon>PENALTY</laugon><tolerance>0.2</tolerance><gaptol>0</gaptol>'
+                  '<penalty>1</penalty><auto_penalty>1</auto_penalty><two_pass>1</two_pass>'
+                  '<search_tol>0.01</search_tol><seg_up>0</seg_up><minaug>0</minaug><maxaug>10</maxaug>')
+        extra = '<fric_coeff>0</fric_coeff>'
+    else:
+        common = ('<laugon>PENALTY</laugon><tolerance>0.2</tolerance><gaptol>0</gaptol>'
+                  '<penalty>1</penalty><auto_penalty>1</auto_penalty><two_pass>1</two_pass>'
+                  '<search_tol>0.01</search_tol><search_radius>0.2</search_radius><seg_up>0</seg_up>'
+                  '<minaug>0</minaug><maxaug>10</maxaug>')
+        extra = '<symmetric_stiffness>1</symmetric_stiffness>' if s2 else '<tension>0</tension>'
     w(f'<Contact><contact name="c" type="{contact}" surface_pair="pair">{common}{extra}</contact></Contact>')
     w('<LoadData><load_controller id="1" type="loadcurve"><interpolate>LINEAR</interpolate>'
       '<points><pt>0,0</pt><pt>1,1</pt></points></load_controller></LoadData>')
@@ -221,8 +228,11 @@ def finley_model(workdir, prefix, model="49F_L45_hybrid", reverse=True):
             (r"<step_size>[^<]*</step_size>", "<step_size>1</step_size>"),
             (r"<dtol>[^<]*</dtol>", "<dtol>1e-9</dtol>"),
             (r"<etol>[^<]*</etol>", "<etol>1e-10</etol>"),
-            (r"<rtol>[^<]*</rtol>", "<rtol>1e-10</rtol>"),
-            (r"<laugon>1</laugon>", "<laugon>0</laugon>")]
+            (r"<rtol>[^<]*</rtol>", "<rtol>1e-10</rtol>")]
+    # unit steps (some models cap the step at 0.1)
+    t = re.sub(r"<dtmax>[^<]*</dtmax>", "<dtmax>1</dtmax>", t)
+    # penalty contact (some models already use it)
+    t = re.sub(r"<laugon>1</laugon>", "<laugon>0</laugon>", t)
     if reverse:
         reps.append((r'(<force bc="Rx" lc="2">)7500(\.0)?(</force>)', r"\g<1>-7500\3"))
     for pat, rep in reps:
@@ -276,14 +286,23 @@ def main():
                                 ("sliding-elastic", "hex8", "blocks_sliding_elastic_hex8"),
                                 ("sliding-elastic", "tet10", "blocks_sliding_elastic_tet10"),
                                 ("sliding2", "hex8", "blocks_sliding2_hex8"),
-                                ("sliding2", "tet10", "blocks_sliding2_tet10")]
+                                ("sliding2", "tet10", "blocks_sliding2_tet10"),
+                                ("sliding-node-on-facet", "hex8", "blocks_node_on_facet_hex8")]
     for contact, elem, name in blocks:
         prefix = name[7:] + "_"
         text, surfs = blocks_model(a.n, prefix, contact, elem)
-        failed += run(a, exe, name, text, surfs, prefix, True, [gap, pres, equil])
+        gates = [gap, pres, equil]
+        if contact == "sliding-node-on-facet":
+            # FEBio's closest-point projection on quads stops at a Newton step of 1e-5,
+            # from a starting point carried over from earlier iterations, so its (r, s)
+            # differ from the converged ones by up to ~1e-5: the gaps (second order) still
+            # agree to 1e-11; pressures (two-pass interpolation) and forces (split among
+            # the secondary nodes) to ~1e-7
+            gates = [gap, (pres[0], 1e-6), (equil[0], 1e-5)]
+        failed += run(a, exe, name, text, surfs, prefix, True, gates)
     if a.finley:
         # 49F L4-L5 hybrid: sliding-elastic; 59F L4-L5 hybrid: sliding2
-        for model, reverse in (("49F_L45_hybrid", True), ("49F_L45_hex", False)):
+        for model, reverse in (("49F_L45_hybrid", True), ("49F_L45_hex", False), ("49F_L15_hybrid", False)):
             if a.models and model not in a.models.split(","):
                 continue
             prefix = "fin" + model[:3] + "_"
@@ -292,6 +311,15 @@ def main():
             # few facets engage in these models, with small gaps and contact forces: the
             # 12-digit log data (coordinates ~30 mm; internal forces) set looser limits
             gates = [(gap[0], 1e-8), (pres[0], 1e-8), (equil[0], 1e-4)]
+            if model == "49F_L15_hybrid":
+                # node-on-facet: FEBio keeps a node's facet while its projection stays
+                # within search_tol of it and stops its quad projection at a 1e-5 step,
+                # both from an iteration history the check cannot replay. Separated nodes
+                # far from contact (no force) then project differently, so the gap is
+                # compared on the facets in contact; at facet edges the force is split
+                # differently among the secondary nodes
+                gates = [("facets in contact: gap max diff / max \\|gap\\|", 1e-5),
+                         (pres[0], 1e-6), (equil[0], 1e-3)]
             failed += run(a, exe, name, text, surfs, prefix, True, gates)
     for f in failed:
         print("FAIL " + f)

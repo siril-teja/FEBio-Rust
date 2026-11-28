@@ -26,6 +26,8 @@
 //!
 //! 4.8: [`contact`] also covers FEBio's `sliding2` interface (elastic surfaces), and tri6
 //! contact facets.
+//!
+//! [`node_facet`]: FEBio's node-on-facet sliding contact (`sliding_with_gaps`).
 pub mod contact;
 pub mod element;
 pub mod feb;
@@ -33,6 +35,7 @@ pub mod forces;
 pub mod loadcurve;
 pub mod material;
 pub mod model;
+pub mod node_facet;
 pub mod rigid;
 pub mod spring;
 pub mod surface;
