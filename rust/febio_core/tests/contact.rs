@@ -1,6 +1,6 @@
 //! Sliding-elastic contact tests (ROADMAP 4.7).
 #![allow(clippy::needless_range_loop)]
-use febio_core::contact::{ContactSurface, SlidingElastic, SlidingElasticParams};
+use febio_core::contact::{ContactSurface, SlidingElastic, SlidingElasticParams, SlidingKind};
 use febio_core::model::ElemType;
 use febio_core::read_str;
 
@@ -19,6 +19,10 @@ fn rot(p: [f64; 3]) -> [f64; 3] {
 /// primary: unit quad (nodes 0-3) facing +z at z = 0; secondary: a larger quad (nodes
 /// 4-7) facing -z at height h, shifted in-plane
 fn pair(h: f64) -> (SlidingElastic, Vec<[f64; 3]>) {
+    pair_kind(h, SlidingKind::Elastic)
+}
+
+fn pair_kind(h: f64, kind: SlidingKind) -> (SlidingElastic, Vec<[f64; 3]>) {
     let x: Vec<[f64; 3]> = vec![
         [0.0, 0.0, 0.0],
         [1.0, 0.0, 0.0],
@@ -36,9 +40,11 @@ fn pair(h: f64) -> (SlidingElastic, Vec<[f64; 3]>) {
     let secondary = ContactSurface::new("s", &[(ElemType::Quad4, vec![4, 5, 6, 7])]).unwrap();
     let mut c = SlidingElastic {
         name: "c".into(),
+        kind,
         params: SlidingElasticParams {
             penalty: 2.0,
             search_radius: 1.0,
+            knmult: 1.0,
             ..Default::default()
         },
         primary,
@@ -220,4 +226,170 @@ fn reads_interfaces_and_auto_penalty() {
     // unsupported options are refused
     let bad = MODEL.replace("<tension>0</tension>", "<fric_coeff>0.2</fric_coeff>");
     assert!(SlidingElastic::from_model(&read_str(&bad).unwrap()).is_err());
+}
+
+/// assembled 24x24 contact stiffness and finite-difference -d(forces)/dx of a pair
+fn stiffness_and_fd(c: &SlidingElastic, x: &[[f64; 3]]) -> (Vec<Vec<f64>>, Vec<Vec<f64>>) {
+    let mut d = c.clone();
+    d.update(x);
+    let mut k = vec![vec![0.0; 24]; 24];
+    for (nodes, ke) in d.stiffness(x) {
+        assert_eq!(nodes, vec![0, 1, 2, 3, 4, 5, 6, 7]);
+        for i in 0..24 {
+            for j in 0..24 {
+                k[i][j] += ke[i][j];
+            }
+        }
+    }
+    let forces = |x: &[[f64; 3]]| {
+        let mut e = c.clone();
+        e.update(x);
+        let mut f = vec![[0.0; 3]; 8];
+        e.add_forces(x, &mut f);
+        f
+    };
+    let h = 1e-7;
+    let mut fd = vec![vec![0.0; 24]; 24];
+    for b in 0..8 {
+        for j in 0..3 {
+            let (mut xp, mut xm) = (x.to_vec(), x.to_vec());
+            xp[b][j] += h;
+            xm[b][j] -= h;
+            let (fp, fm) = (forces(&xp), forces(&xm));
+            for a in 0..8 {
+                for i in 0..3 {
+                    fd[3 * a + i][3 * b + j] = -(fp[a][i] - fm[a][i]) / (2.0 * h);
+                }
+            }
+        }
+    }
+    (k, fd)
+}
+
+#[test]
+fn sliding2_projection_release_and_stiffness() {
+    // penetrating: same gap and pressure as sliding-elastic
+    let (mut c, x) = pair_kind(-0.05, SlidingKind::Sliding2);
+    c.update(&x);
+    for p in c.primary.pts.iter().flatten() {
+        assert!(p.pme == Some(0) && close(p.gap, 0.05, 1e-12) && close(p.ln, 0.15, 1e-12));
+    }
+    // separated: released with the gap set to zero (sliding-elastic keeps it)
+    let (mut c, x) = pair_kind(0.05, SlidingKind::Sliding2);
+    c.update(&x);
+    assert!(c
+        .primary
+        .pts
+        .iter()
+        .flatten()
+        .all(|p| p.pme.is_none() && p.gap == 0.0));
+    // touching with a multiplier: knmult = 1, non-symmetric stiffness is exact
+    let (mut c, mut x) = pair_kind(0.0, SlidingKind::Sliding2);
+    x[6] = rot([1.35, 1.25, 0.0]);
+    c.params.symmetric_stiffness = false;
+    for p in c.primary.pts.iter_mut().flatten() {
+        p.lmd = 0.7;
+    }
+    let (k, fd) = stiffness_and_fd(&c, &x);
+    for i in 0..24 {
+        for j in 0..24 {
+            assert!(
+                (k[i][j] - fd[i][j]).abs() < 1e-6,
+                "K[{i}][{j}] = {}, fd {}",
+                k[i][j],
+                fd[i][j]
+            );
+        }
+    }
+    // symmetric option: the symmetric part of the higher-order terms
+    c.params.symmetric_stiffness = true;
+    let (ks, _) = stiffness_and_fd(&c, &x);
+    // knmult = 0: only the eps (nu x nu) term, which is symmetric
+    c.params.knmult = 0.0;
+    let (k0, _) = stiffness_and_fd(&c, &x);
+    for i in 0..24 {
+        for j in 0..24 {
+            let sym = k0[i][j] + 0.5 * ((k[i][j] - k0[i][j]) + (k[j][i] - k0[j][i]));
+            assert!((ks[i][j] - sym).abs() < 1e-12);
+            assert!((k0[i][j] - k0[j][i]).abs() < 1e-12);
+        }
+    }
+}
+
+#[test]
+fn sliding2_augmentation() {
+    let (mut c, x) = pair_kind(-0.05, SlidingKind::Sliding2);
+    c.params.laugon = true;
+    c.params.tolerance = 0.0;
+    c.params.gaptol = 0.01;
+    c.update(&x);
+    // gap 0.05 > gaptol: not converged; lambda = eps g, no re-projection
+    assert!(!c.augment(0, &x));
+    for p in c.primary.pts.iter().flatten() {
+        assert!(close(p.lmd, 0.15, 1e-12) && close(p.gap, 0.05, 1e-12));
+    }
+    c.params.gaptol = 0.1;
+    assert!(c.augment(1, &x));
+    // converged: pressures updated to lambda + eps g
+    for p in c.primary.pts.iter().flatten() {
+        assert!(close(p.ln, 0.45, 1e-12), "{}", p.ln);
+    }
+}
+
+#[test]
+fn tri6_facets_project() {
+    // a flat tri6 primary facet facing +z, a larger tri6 secondary facing -z below it
+    let z = -0.02;
+    let x: Vec<[f64; 3]> = vec![
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.5, 0.0, 0.0],
+        [0.5, 0.5, 0.0],
+        [0.0, 0.5, 0.0],
+        [-0.2, -0.2, z],
+        [-0.2, 1.6, z],
+        [1.6, -0.2, z],
+        [-0.2, 0.7, z],
+        [0.7, 0.7, z],
+        [0.7, -0.2, z],
+    ]
+    .into_iter()
+    .map(rot)
+    .collect();
+    for kind in [SlidingKind::Elastic, SlidingKind::Sliding2] {
+        let mut c = SlidingElastic {
+            name: "t6".into(),
+            kind,
+            params: SlidingElasticParams {
+                search_radius: 1.0,
+                knmult: 1.0,
+                ..Default::default()
+            },
+            primary: ContactSurface::new("p", &[(ElemType::Tri6, vec![0, 1, 2, 3, 4, 5])]).unwrap(),
+            secondary: ContactSurface::new("s", &[(ElemType::Tri6, vec![6, 7, 8, 9, 10, 11])])
+                .unwrap(),
+        };
+        for s in [&mut c.primary, &mut c.secondary] {
+            for p in s.pts.iter_mut().flatten() {
+                p.epsn = 1.0;
+            }
+        }
+        c.update(&x);
+        assert_eq!(c.primary.pts[0].len(), 7);
+        for p in c.primary.pts.iter().flatten() {
+            assert!(
+                p.pme == Some(0) && close(p.gap, 0.02, 1e-12),
+                "{kind:?} {}",
+                p.gap
+            );
+        }
+        let mut f = vec![[0.0; 3]; 12];
+        c.add_forces(&x, &mut f);
+        let n = rot([0.0, 0.0, 1.0]);
+        for i in 0..3 {
+            let fp: f64 = (0..6).map(|a| f[a][i]).sum();
+            assert!(close(fp, -0.02 * 0.5 * n[i], 1e-12));
+        }
+    }
 }

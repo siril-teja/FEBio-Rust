@@ -60,15 +60,24 @@ fn main() {
         Err(e) => println!("unsupported: pressure loads: {e}"),
     }
     // contact (4.7): sliding-elastic; other contact types are listed as unsupported
-    match febio_core::contact::SlidingElastic::from_model(&m) {
-        Ok(c) => println!("sliding-elastic interfaces {}", c.len()),
-        Err(e) => println!("unsupported: sliding-elastic: {e}"),
+    match febio_core::contact::SlidingInterface::from_model(&m) {
+        Ok(c) => {
+            let s2 = c
+                .iter()
+                .filter(|i| i.kind == febio_core::contact::SlidingKind::Sliding2)
+                .count();
+            println!("sliding-elastic interfaces {}, sliding2 {s2}", c.len() - s2)
+        }
+        Err(e) => println!("unsupported: sliding contact: {e}"),
     }
     if let Some(sec) = m.section("Contact") {
         let mut other: std::collections::BTreeMap<&str, usize> = Default::default();
         for c in sec.children_named("contact") {
             let ty = c.attr("type").unwrap_or("");
-            if ty != "sliding-elastic" && ty != "sliding-tension-compression" {
+            if !matches!(
+                ty,
+                "sliding-elastic" | "sliding-tension-compression" | "sliding2"
+            ) {
                 *other.entry(ty).or_default() += 1;
             }
         }

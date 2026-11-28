@@ -12,6 +12,35 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [1.11.0] - 2026-11-28
+
+### Added
+- **Rust FE core: `sliding2` contact** (ROADMAP 4.8). This is FEBio's `sliding2` interface (FEBioMix FESlidingInterface2) on elastic surfaces, used by 12 of the 16 Finley models. Tri6 contact facets are also supported now.
+  - `febio_core::contact` now has one `SlidingInterface` type with `kind` sliding-elastic or sliding2; `SlidingElastic` remains as an alias.
+  - Both kinds share the octree projection, gap, auto penalty, forces and stiffness terms. sliding2 differs, as in FEBio, in four ways:
+    - **Release:** a point is released, with its gap set to 0, unless λ + εg ≥ 0 and g ≤ search radius.
+    - **Stiffness:** the normal- and projection-variation terms are scaled by `knmult` (default 1) and symmetrized with `symmetric_stiffness`.
+    - **Augmentation:** λ ← ⟨λ + εg⟩, with no release and no re-projection.
+    - **Two-pass pressure:** FEBio adds the primary element's own point pressures, interpolated at the projection, rather than the projected facet's. This is reproduced as is.
+  - **Tri6 contact:** FEBio's ray–tri6 intersection; facets integrated with FEBio's 7-point rule.
+  - **Still unsupported:** sliding2's biphasic-surface terms; the core has no biphasic materials.
+  - **Model coverage:** every material, spring, load, rigid body and contact interface of 15 of the 16 Finley models can now be built. The exception is 49F L1–L5 hybrid, whose 8 interfaces use `sliding_with_gaps`.
+  - **Unit tests:**
+    - sliding2 projection and release.
+    - Non-symmetric stiffness against finite differences, which is exact at zero gap.
+    - The symmetric option equals the symmetric part.
+    - knmult = 0 leaves only the symmetric penalty term.
+    - sliding2 augmentation.
+    - Tri6 projection and forces for both kinds.
+  - **Check against C++ FEBio:** `rust/bench/core/ccheck.py`, in CI, now runs the two-block model with sliding-elastic and sliding2, each on hex8 (quad4 facets) and tet10 (tri6 facets).
+    - Gap and pressure of every facet agree to ≤ 3.2e-11 relative.
+    - Equilibrium at the contact nodes holds to ≤ 3.5e-8 of the largest contact force.
+    - With `--finley`, 49F L4–L5 hex (sliding2, as loaded, 10 steps, tight tolerances) engages only one facet, with a tiny gap (1.1e-4) and contact force.
+      - Gap differs by 2.6e-13 absolute (2.5e-9 relative) and pressure by 2.5e-9.
+      - Contact-node equilibrium is 2.6e-5, which equals the internal-force noise of the 12-digit log data at that small force.
+      - The Finley runs therefore use limits set by the data (1e-8 and 1e-4).
+      - 59F L4–L5 hybrid has no contact within its 10 steps in either loading direction.
+
 ## [1.10.0] - 2026-11-28
 
 ### Added

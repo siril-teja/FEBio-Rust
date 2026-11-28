@@ -23,6 +23,9 @@
 //! 4.7: [`contact`]: FEBio's frictionless sliding-elastic contact (projection with FEBio's
 //! octree search, gap, auto penalty, two-pass pressures, forces, stiffness, augmented
 //! Lagrangian updates).
+//!
+//! 4.8: [`contact`] also covers FEBio's `sliding2` interface (elastic surfaces), and tri6
+//! contact facets.
 pub mod contact;
 pub mod element;
 pub mod feb;
