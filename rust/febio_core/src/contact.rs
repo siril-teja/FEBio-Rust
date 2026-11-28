@@ -1,6 +1,8 @@
-//! Sliding-elastic contact (ROADMAP 4.7): FEBio's `sliding-elastic` interface
-//! (FEBioMech/FESlidingElasticInterface.cpp; `sliding-tension-compression` in 2.5 files),
-//! frictionless.
+//! Sliding contact (ROADMAP 4.7, 4.8): FEBio's frictionless `sliding-elastic` interface
+//! (FEBioMech/FESlidingElasticInterface.cpp; `sliding-tension-compression` in 2.5 files)
+//! and its `sliding2` interface (FEBioMix/FESlidingInterface2.cpp) without biphasic
+//! surfaces. Both share the projection, gap, auto penalty, forces and stiffness terms;
+//! they differ where noted ([`SlidingKind`]).
 //!
 //! * Integration points of the primary surface (and, with `two_pass`, of the secondary
 //!   one) are projected along their current normal nu onto the opposite surface, with
@@ -131,7 +133,7 @@ impl ContactSurface {
         if facets.iter().any(|f| f.0 != kind) {
             return Err(format!("contact surface {name}: mixed facet types"));
         }
-        if !matches!(kind, ElemType::Quad4 | ElemType::Tri3) {
+        if !matches!(kind, ElemType::Quad4 | ElemType::Tri3 | ElemType::Tri6) {
             return Err(format!(
                 "contact surface {name}: {kind:?} facets not supported"
             ));
@@ -225,6 +227,7 @@ impl ContactSurface {
         match self.kind {
             ElemType::Tri3 => intersect_tri(&[y[0], y[1], y[2]], r, n, eps),
             ElemType::Quad4 => intersect_quad(&[y[0], y[1], y[2], y[3]], r, n, eps),
+            ElemType::Tri6 => intersect_tri6(&[y[0], y[1], y[2], y[3], y[4], y[5]], r, n, eps),
             _ => None,
         }
     }
@@ -348,6 +351,101 @@ fn intersect_quad(
         return None;
     }
     if l1 >= -1.0 - eps && l1 <= 1.0 + eps && l2 >= -1.0 - eps && l2 <= 1.0 + eps {
+        return Some(([l1, l2], l3));
+    }
+    None
+}
+
+fn intersect_tri6(
+    y: &[[f64; 3]; 6],
+    r: &[f64; 3],
+    n: &[f64; 3],
+    eps: f64,
+) -> Option<([f64; 2], f64)> {
+    // the four sub-triangles of the six nodes
+    type SubTri = ([usize; 3], fn([f64; 2]) -> [f64; 2]);
+    let subs: [SubTri; 4] = [
+        ([0, 3, 5], |q| [q[0] / 2.0, q[1] / 2.0]),
+        ([3, 1, 4], |q| [0.5 + q[0] / 2.0, q[1] / 2.0]),
+        ([5, 4, 2], |q| [q[0] / 2.0, 0.5 + q[1] / 2.0]),
+        ([4, 5, 3], |q| [0.5 - q[0] / 2.0, 0.5 - q[1] / 2.0]),
+    ];
+    let mut start = None;
+    for (ix, map) in subs.iter() {
+        if let Some((q, g)) = intersect_tri(&[y[ix[0]], y[ix[1]], y[ix[2]]], r, n, eps) {
+            start = Some((map(q), g));
+            break;
+        }
+    }
+    let (rs0, g0) = start?;
+    let (mut l1, mut l2, mut l3) = (rs0[0], rs0[1], g0);
+    let maxn = 10;
+    let mut nn = 0;
+    let (mut f1, mut f2);
+    loop {
+        let l0 = 1.0 - l1 - l2;
+        let h = [
+            l0 * (2.0 * l0 - 1.0),
+            l1 * (2.0 * l1 - 1.0),
+            l2 * (2.0 * l2 - 1.0),
+            4.0 * l0 * l1,
+            4.0 * l1 * l2,
+            4.0 * l2 * l0,
+        ];
+        let h1 = [
+            -3.0 + 4.0 * l1 + 4.0 * l2,
+            4.0 * l1 - 1.0,
+            0.0,
+            4.0 - 8.0 * l1 - 4.0 * l2,
+            4.0 * l2,
+            -4.0 * l2,
+        ];
+        let h2 = [
+            -3.0 + 4.0 * l2 + 4.0 * l1,
+            0.0,
+            4.0 * l2 - 1.0,
+            -4.0 * l1,
+            4.0 * l1,
+            4.0 - 8.0 * l2 - 4.0 * l1,
+        ];
+        let mut f = [0.0; 3];
+        f1 = [0.0; 3];
+        f2 = [0.0; 3];
+        for i in 0..3 {
+            f[i] = r[i] + n[i] * l3;
+            for a in 0..6 {
+                f[i] -= y[a][i] * h[a];
+                f1[i] -= y[a][i] * h1[a];
+                f2[i] -= y[a][i] * h2[a];
+            }
+        }
+        let a: Mat3 = [
+            [f1[0], f2[0], n[0]],
+            [f1[1], f2[1], n[1]],
+            [f1[2], f2[2], n[2]],
+        ];
+        let ai = crate::element::inv3(&a, det3(&a));
+        let dx = [
+            -(ai[0][0] * f[0] + ai[0][1] * f[1] + ai[0][2] * f[2]),
+            -(ai[1][0] * f[0] + ai[1][1] * f[1] + ai[1][2] * f[2]),
+            -(ai[2][0] * f[0] + ai[2][1] * f[1] + ai[2][2] * f[2]),
+        ];
+        l1 += dx[0];
+        l2 += dx[1];
+        l3 += dx[2];
+        nn += 1;
+        if !(norm(&dx) > 1e-7 && nn < maxn) {
+            break;
+        }
+    }
+    if nn == maxn {
+        return None;
+    }
+    let nu2 = unit(cross(&f1, &f2));
+    if dot(n, &nu2) > 0.0 {
+        return None;
+    }
+    if l1 >= -eps && l2 >= -eps && l1 + l2 <= 1.0 + eps {
         return Some(([l1, l2], l3));
     }
     None
@@ -517,7 +615,21 @@ impl Octree {
     }
 }
 
-/// Parameters of a sliding-elastic interface (FEBio names and defaults).
+/// Which FEBio interface: the two differ in when a point is released, in the reported
+/// pressures, in the stiffness options and in the augmentation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlidingKind {
+    /// `sliding-elastic`: a point is released when lambda + eps g < 0 (keeping its
+    /// gap) or when no projection is found; augmentation re-projects the surfaces.
+    Elastic,
+    /// `sliding2`: a point is released (gap set to 0) unless lambda + eps g >= 0 and
+    /// g <= search radius; higher-order stiffness terms scaled by `knmult`, optionally
+    /// symmetrized; FEBio's two-pass pressure adds the primary element's own point
+    /// pressures interpolated at the projection.
+    Sliding2,
+}
+
+/// Parameters of a sliding interface (FEBio names and defaults).
 #[derive(Clone, Debug)]
 pub struct SlidingElasticParams {
     pub laugon: bool,
@@ -533,6 +645,8 @@ pub struct SlidingElasticParams {
     pub minaug: usize,
     pub maxaug: usize,
     pub offset: f64,
+    /// sliding2: multiplier of the higher-order stiffness terms (default 1)
+    pub knmult: f64,
 }
 
 impl Default for SlidingElasticParams {
@@ -551,18 +665,23 @@ impl Default for SlidingElasticParams {
             minaug: 0,
             maxaug: 10,
             offset: 0.0,
+            knmult: 0.0,
         }
     }
 }
 
-/// A sliding-elastic contact interface.
+/// A sliding contact interface (sliding-elastic or sliding2).
 #[derive(Clone, Debug)]
-pub struct SlidingElastic {
+pub struct SlidingInterface {
     pub name: String,
+    pub kind: SlidingKind,
     pub params: SlidingElasticParams,
     pub primary: ContactSurface,
     pub secondary: ContactSurface,
 }
+
+/// The 4.7 name of [`SlidingInterface`].
+pub type SlidingElastic = SlidingInterface;
 
 /// One element-level stiffness contribution: nodes (primary facet nodes, then the
 /// secondary facet nodes) and its (3n x 3n) matrix, FEBio's sign convention
@@ -582,18 +701,21 @@ fn num(n: &Node) -> Result<f64, String> {
         .ok_or_else(|| format!("<{}>: not a number", n.name))
 }
 
-impl SlidingElastic {
-    /// all sliding-elastic interfaces of `<Contact>`
-    pub fn from_model(m: &Model) -> Result<Vec<SlidingElastic>, String> {
+impl SlidingInterface {
+    /// all sliding-elastic and sliding2 interfaces of `<Contact>`
+    pub fn from_model(m: &Model) -> Result<Vec<SlidingInterface>, String> {
         let mut out = Vec::new();
         let Some(sec) = m.section("Contact") else {
             return Ok(out);
         };
         for c in sec.children_named("contact") {
             let ty = c.attr("type").unwrap_or("");
-            if ty != "sliding-elastic" && ty != "sliding-tension-compression" {
-                continue;
-            }
+            let kind = match ty {
+                "sliding-elastic" | "sliding-tension-compression" => SlidingKind::Elastic,
+                "sliding2" => SlidingKind::Sliding2,
+                _ => continue,
+            };
+            let s2 = kind == SlidingKind::Sliding2;
             let name = c.attr("name").unwrap_or("").to_string();
             let pair = c
                 .attr("surface_pair")
@@ -609,7 +731,10 @@ impl SlidingElastic {
                     .ok_or_else(|| format!("unknown surface {s}"))?;
                 ContactSurface::new(s, f)
             };
-            let mut p = SlidingElasticParams::default();
+            let mut p = SlidingElasticParams {
+                knmult: if s2 { 1.0 } else { 0.0 },
+                ..Default::default()
+            };
             for k in &c.children {
                 let v = &k.text;
                 match k.name.as_str() {
@@ -622,13 +747,16 @@ impl SlidingElastic {
                     "search_tol" => p.search_tol = num(k)?,
                     "search_radius" => p.search_radius = num(k)?,
                     "symmetric_stiffness" => p.symmetric_stiffness = flag(v)?,
-                    "tension" => p.tension = flag(v)?,
+                    "tension" if !s2 => p.tension = flag(v)?,
                     "minaug" => p.minaug = num(k)? as usize,
                     "maxaug" => p.maxaug = num(k)? as usize,
-                    "offset" => p.offset = num(k)?,
+                    "offset" if !s2 => p.offset = num(k)?,
+                    "knmult" if s2 => p.knmult = num(k)?,
                     // segment updates every iteration (0) is FEBio's default
                     "seg_up" if num(k)? == 0.0 => {}
-                    "fric_coeff" if num(k)? == 0.0 => {}
+                    "fric_coeff" if !s2 && num(k)? == 0.0 => {}
+                    // biphasic-surface parameters of sliding2 (no effect on elastic surfaces)
+                    "ptol" | "pressure_penalty" | "dual_proj" if s2 => {}
                     "knmult"
                     | "update_penalty"
                     | "node_reloc"
@@ -640,14 +768,15 @@ impl SlidingElastic {
                         if flag(v) == Ok(false) => {}
                     o => {
                         return Err(format!(
-                            "sliding-elastic {name}: <{o}>{}</{o}> not supported",
+                            "{ty} {name}: <{o}>{}</{o}> not supported",
                             v.trim()
                         ))
                     }
                 }
             }
-            out.push(SlidingElastic {
+            out.push(SlidingInterface {
                 name,
+                kind,
                 params: p,
                 primary: surf(pn)?,
                 secondary: surf(sn)?,
@@ -695,9 +824,9 @@ impl SlidingElastic {
     /// (FEBio's `Update`)
     pub fn update(&mut self, x: &[[f64; 3]]) {
         let p = self.params.clone();
-        project(&mut self.primary, &self.secondary, x, &p);
+        project(&mut self.primary, &self.secondary, x, &p, self.kind);
         if p.two_pass {
-            project(&mut self.secondary, &self.primary, x, &p);
+            project(&mut self.secondary, &self.primary, x, &p, self.kind);
         }
         self.update_pressures();
     }
@@ -714,7 +843,23 @@ impl SlidingElastic {
                     let ln = br(sd.lmd + eps * sd.gap);
                     let mut tr = [-sd.nu[0] * ln, -sd.nu[1] * ln, -sd.nu[2] * ln];
                     let mut ln_tot = ln;
-                    if let (true, Some(pme)) = (p.two_pass, sd.pme) {
+                    if let (true, Some(_), SlidingKind::Sliding2) = (p.two_pass, sd.pme, self.kind)
+                    {
+                        // FEBio reads the primary element's own points here (not the
+                        // projected facet's) and interpolates them at the projection
+                        let mint = ms.traits.weights.len().min(pts.len());
+                        let ti: Vec<f64> = pts[..mint]
+                            .iter()
+                            .map(|q| (q.lmd + p.penalty * q.epsn * q.gap).max(0.0))
+                            .collect();
+                        let (h, _, _) = facet_shape(&ms.kind, sd.rs[0], sd.rs[1]);
+                        let mut lnm = 0.0;
+                        for (a, ha) in h.iter().enumerate() {
+                            let tn: f64 = (0..mint).map(|j| ms.proj[a][j] * ti[j]).sum();
+                            lnm += ha * tn;
+                        }
+                        ln_tot += lnm.max(0.0);
+                    } else if let (true, Some(pme)) = (p.two_pass, sd.pme) {
                         let mpts = &ms.pts[pme];
                         let pi: Vec<f64> = mpts
                             .iter()
@@ -756,7 +901,14 @@ impl SlidingElastic {
 
     /// normal contact pressure p = <lambda + eps g> of a point, releasing it when it is
     /// not in contact (FEBio's ContactTraction, frictionless)
-    fn pressure(p: &SlidingElasticParams, d: &mut ContactPoint) -> f64 {
+    fn pressure(p: &SlidingElasticParams, kind: SlidingKind, d: &mut ContactPoint) -> f64 {
+        if kind == SlidingKind::Sliding2 {
+            // sliding2 releases points only when projecting
+            return match d.pme {
+                Some(_) => (d.lmd + p.penalty * d.epsn * d.gap).max(0.0),
+                None => 0.0,
+            };
+        }
         if d.pme.is_none() {
             if !p.tension {
                 d.release();
@@ -775,6 +927,7 @@ impl SlidingElastic {
     /// FEBio's residual contributions). Releases points that are not in contact.
     pub fn add_forces(&mut self, x: &[[f64; 3]], f: &mut [[f64; 3]]) {
         let p = self.params.clone();
+        let kind = self.kind;
         for pass in 0..self.passes() {
             let (ss, ms) = if pass == 0 {
                 (&mut self.primary, &self.secondary)
@@ -786,7 +939,7 @@ impl SlidingElastic {
                     let (_, xr, xs) = ss.point(fi, g, x);
                     let da = norm(&cross(&xr, &xs)) * ss.traits.weights[g];
                     let mut d = ss.pts[fi][g];
-                    let pn = Self::pressure(&p, &mut d);
+                    let pn = Self::pressure(&p, kind, &mut d);
                     ss.pts[fi][g] = d;
                     let Some(pme) = d.pme else { continue };
                     if pn == 0.0 {
@@ -813,6 +966,13 @@ impl SlidingElastic {
     /// integration point in contact. Releases points that are not in contact.
     pub fn stiffness(&mut self, x: &[[f64; 3]]) -> Vec<ContactMatrix> {
         let p = self.params.clone();
+        let kind = self.kind;
+        // sliding-elastic (frictionless) always includes the normal- and projection-
+        // variation terms; sliding2 scales them by knmult and may symmetrize
+        let (kbc, symm) = match kind {
+            SlidingKind::Elastic => (1.0, false),
+            SlidingKind::Sliding2 => (p.knmult, p.symmetric_stiffness),
+        };
         let mut out = Vec::new();
         for pass in 0..self.passes() {
             let (ss, ms) = if pass == 0 {
@@ -823,7 +983,7 @@ impl SlidingElastic {
             for fi in 0..ss.facets.len() {
                 for g in 0..ss.traits.weights.len() {
                     let mut d = ss.pts[fi][g];
-                    let pn = Self::pressure(&p, &mut d);
+                    let pn = Self::pressure(&p, kind, &mut d);
                     ss.pts[fi][g] = d;
                     let Some(pme) = d.pme else { continue };
                     if pn == 0.0 {
@@ -839,6 +999,8 @@ impl SlidingElastic {
                         p.penalty * d.epsn,
                         pn,
                         x,
+                        kbc,
+                        symm,
                     ));
                 }
             }
@@ -850,6 +1012,9 @@ impl SlidingElastic {
     /// augmentations have converged. Re-projects both surfaces at x.
     pub fn augment(&mut self, naug: usize, x: &[[f64; 3]]) -> bool {
         let p = self.params.clone();
+        if self.kind == SlidingKind::Sliding2 {
+            return self.augment_sliding2(naug);
+        }
         if !p.laugon || (p.tolerance <= 0.0 && p.gaptol <= 0.0) {
             return true;
         }
@@ -890,16 +1055,70 @@ impl SlidingElastic {
         if naug >= p.maxaug {
             conv = true;
         }
-        project(&mut self.primary, &self.secondary, x, &p);
+        project(&mut self.primary, &self.secondary, x, &p, self.kind);
         if p.two_pass {
-            project(&mut self.secondary, &self.primary, x, &p);
+            project(&mut self.secondary, &self.primary, x, &p, self.kind);
+        }
+        conv
+    }
+
+    /// FESlidingInterface2::Augment (elastic surfaces): lambda <- <lambda + eps g>; no
+    /// release and no re-projection; pressures are updated once converged
+    fn augment_sliding2(&mut self, naug: usize) -> bool {
+        let p = self.params.clone();
+        if !p.laugon {
+            return true;
+        }
+        let mut norm0 = 0.0;
+        for s in [&self.primary, &self.secondary] {
+            for d in s.pts.iter().flatten() {
+                norm0 += d.lmd * d.lmd;
+            }
+        }
+        let (mut norm1, mut maxgap) = (0.0f64, 0.0f64);
+        for s in [&mut self.primary, &mut self.secondary] {
+            for d in s.pts.iter_mut().flatten() {
+                let ln = d.lmd + p.penalty * d.epsn * d.gap;
+                d.lmd = ln.max(0.0);
+                norm1 += d.lmd * d.lmd;
+                if ln > 0.0 {
+                    maxgap = maxgap.max(d.gap.abs());
+                }
+            }
+        }
+        let lnorm = if norm1 != 0.0 {
+            ((norm1 - norm0) / norm1).abs()
+        } else {
+            (norm1 - norm0).abs()
+        };
+        let mut conv = true;
+        if p.gaptol > 0.0 && maxgap > p.gaptol {
+            conv = false;
+        }
+        if p.tolerance > 0.0 && lnorm > p.tolerance {
+            conv = false;
+        }
+        if naug < p.minaug {
+            conv = false;
+        }
+        if naug >= p.maxaug {
+            conv = true;
+        }
+        if conv {
+            self.update_pressures();
         }
         conv
     }
 }
 
 /// FEBio's ProjectSurface: project the integration points of ss onto ms.
-fn project(ss: &mut ContactSurface, ms: &ContactSurface, x: &[[f64; 3]], p: &SlidingElasticParams) {
+fn project(
+    ss: &mut ContactSurface,
+    ms: &ContactSurface,
+    x: &[[f64; 3]],
+    p: &SlidingElasticParams,
+    kind: SlidingKind,
+) {
     let ot = Octree::new(ms, x, p.search_tol);
     for f in 0..ss.facets.len() {
         for g in 0..ss.traits.weights.len() {
@@ -935,6 +1154,29 @@ fn project(ss: &mut ContactSurface, ms: &ContactSurface, x: &[[f64; 3]], p: &Sli
             }
             d.pme = pme;
             d.nu = nu;
+            if kind == SlidingKind::Sliding2 {
+                if pme.is_some() {
+                    d.rs = rs;
+                }
+                match pme {
+                    Some(e) => {
+                        let (q, ..) = ms.at(e, rs, x);
+                        let gap = dot(&nu, &sub(&r, &q));
+                        let ln = d.lmd + p.penalty * d.epsn * gap;
+                        d.gap = if gap <= p.search_radius { gap } else { 0.0 };
+                        if !(ln >= 0.0 && gap <= p.search_radius) {
+                            d.lmd = 0.0;
+                            d.gap = 0.0;
+                            d.pme = None;
+                        }
+                    }
+                    None => {
+                        d.lmd = 0.0;
+                        d.gap = 0.0;
+                    }
+                }
+                continue;
+            }
             match pme {
                 Some(e) => {
                     d.rs = rs;
@@ -970,7 +1212,9 @@ fn contra(g0: &[f64; 3], g1: &[f64; 3]) -> ([f64; 3], [f64; 3]) {
     (c0, c1)
 }
 
-/// FEBio's slip stiffness of one integration point, frictionless (mu = 0, knmult = 0)
+/// FEBio's frictionless stiffness of one integration point: eps (nu x nu) N N, plus the
+/// variations of the primary normal and of the projection, scaled by `kbc` and
+/// symmetrized (0.5 (B + B^T)) when `symm` (sliding2's options; sliding-elastic: 1, no)
 #[allow(clippy::too_many_arguments)]
 fn point_stiffness(
     ss: &ContactSurface,
@@ -982,6 +1226,8 @@ fn point_stiffness(
     eps: f64,
     pn: f64,
     x: &[[f64; 3]],
+    kbc: f64,
+    symm: bool,
 ) -> ContactMatrix {
     let ns = ss.facets[f].len();
     let nm = ms.facets[pme].len();
@@ -1008,6 +1254,8 @@ fn point_stiffness(
             }
         }
     }
+    // b, c accumulate in bm, added as kbc * bm (or its symmetric part)
+    let mut bm = vec![vec![0.0; 3 * nd]; 3 * nd];
     // b. variation of the primary normal: As = (skew(g1) Gr - skew(g0) Gs) / J
     let (sk0, sk1) = (skew(&gs0), skew(&gs1));
     let tmpb = tn * detj * w;
@@ -1021,7 +1269,7 @@ fn point_stiffness(
         for k in 0..nd {
             for i in 0..3 {
                 for j in 0..3 {
-                    ke[3 * k + i][3 * l + j] += tmpb * nvec[k] * a_s[i][j];
+                    bm[3 * k + i][3 * l + j] += tmpb * nvec[k] * a_s[i][j];
                 }
             }
         }
@@ -1037,9 +1285,18 @@ fn point_stiffness(
         for l in 0..nd {
             for i in 0..3 {
                 for j in 0..3 {
-                    ke[3 * (k + ns) + i][3 * l + j] -= tmpb * nvec[l] * nb[i] * mb[j];
+                    bm[3 * (k + ns) + i][3 * l + j] -= tmpb * nvec[l] * nb[i] * mb[j];
                 }
             }
+        }
+    }
+    for r in 0..3 * nd {
+        for c in 0..3 * nd {
+            ke[r][c] += if symm {
+                0.5 * kbc * (bm[r][c] + bm[c][r])
+            } else {
+                kbc * bm[r][c]
+            };
         }
     }
     let nodes: Vec<usize> = ss.facets[f]
