@@ -3,7 +3,7 @@
 //! (see rust/bench/core/jcheck.py; all inputs have 12 significant digits).
 //! usage: jcheck FILE.feb DUMP
 use febio_core::element::{det3, ElementTraits, Mat3};
-use febio_core::material::from_model;
+use febio_core::material::{from_model, Point};
 use std::collections::HashMap;
 use std::io::Read;
 
@@ -94,9 +94,17 @@ fn main() {
             jmax = jmax.max(j);
             count += 1;
             if let Some(mat) = mat.as_ref() {
+                let q = mat.local_cs(&x0);
                 let mut s = [[0.0; 3]; 3];
-                for f in &fs {
-                    let sg = mat.stress(f);
+                for (g, f) in fs.iter().enumerate() {
+                    // reference position of the integration point
+                    let mut r0 = [0.0; 3];
+                    for (a, h) in tr.h[g].iter().enumerate() {
+                        for k in 0..3 {
+                            r0[k] += h * x0[a][k];
+                        }
+                    }
+                    let sg = mat.stress(f, &Point { q, r0 });
                     for (row, srow) in s.iter_mut().zip(sg.iter()) {
                         for (v, w) in row.iter_mut().zip(srow.iter()) {
                             *v += w / ng as f64;

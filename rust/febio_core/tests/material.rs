@@ -1,7 +1,10 @@
 //! Material tests (ROADMAP 4.4): stress-free reference state, small-strain limit, and the
 //! tangent against a finite-difference Truesdell rate of the Kirchhoff stress.
 use febio_core::element::{det3, Mat3};
-use febio_core::material::{ElasticMaterial, NeoHookean, OrthoElastic};
+use febio_core::material::{
+    ElasticMaterial, FiberDir, FiberExpPow, HolmesMow, LocalAxes, Mixture, NeoHookean,
+    OrthoElastic, Point,
+};
 
 fn ortho() -> OrthoElastic {
     // Finley et al. cortical bone
@@ -11,11 +14,75 @@ fn ortho() -> OrthoElastic {
     .unwrap()
 }
 
+fn fiber(phi_deg: f64) -> FiberExpPow {
+    let ph = phi_deg.to_radians();
+    FiberExpPow {
+        alpha: 65.0,
+        beta: 2.0,
+        ksi: 0.296,
+        mu: 0.0,
+        lam0: 1.0,
+        dir: FiberDir::Fixed([ph.sin(), 0.0, ph.cos()]),
+    }
+}
+
+/// a Finley annulus lamella: Holmes-Mow + two +-45 degree fiber-exp-pow families
+fn annulus() -> Mixture {
+    Mixture {
+        axes: Some(LocalAxes { n: [1, 2, 4] }),
+        parts: vec![
+            Box::new(HolmesMow {
+                e: 1.0,
+                v: 0.4,
+                beta: 3.4,
+            }),
+            Box::new(fiber(45.0)),
+            Box::new(fiber(135.0)),
+        ],
+    }
+}
+
 fn mats() -> Vec<(&'static str, Box<dyn ElasticMaterial>)> {
     vec![
         ("neo-Hookean", Box::new(NeoHookean { e: 3.4, v: 0.45 })),
         ("orthotropic", Box::new(ortho())),
+        (
+            "Holmes-Mow",
+            Box::new(HolmesMow {
+                e: 1.0,
+                v: 0.4,
+                beta: 3.4,
+            }),
+        ),
+        (
+            "fiber-exp-pow (shear mu)",
+            Box::new(FiberExpPow {
+                mu: 0.2,
+                ..fiber(30.0)
+            }),
+        ),
+        ("annulus mixture", Box::new(annulus())),
+        (
+            "cylindrical fiber",
+            Box::new(FiberExpPow {
+                dir: FiberDir::Cylindrical {
+                    center: [0.2, 0.1, 0.0],
+                    axis: [0.0, 0.0, 1.0],
+                    vector: [0.0, 1.0, 1.0],
+                },
+                ..fiber(0.0)
+            }),
+        ),
     ]
+}
+
+/// a material point with a rotated local coordinate system
+fn qrot() -> Point {
+    let (c, s) = (0.6f64, 0.8f64);
+    Point {
+        q: [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]],
+        r0: [1.5, -0.5, 2.0],
+    }
 }
 
 const I3: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -35,7 +102,7 @@ fn mul(a: &Mat3, b: &Mat3) -> Mat3 {
 #[test]
 fn stress_free_reference() {
     for (n, m) in mats() {
-        let s = m.stress(&I3);
+        let s = m.stress(&I3, &qrot());
         assert!(s.iter().flatten().all(|v| v.abs() < 1e-12), "{n}");
     }
 }
@@ -54,7 +121,7 @@ fn small_strain_limit() {
     let (e, v) = (3.4, 0.45);
     let lam = v * e / ((1.0 + v) * (1.0 - 2.0 * v));
     let mu = 0.5 * e / (1.0 + v);
-    let s = NeoHookean { e, v }.stress(&f);
+    let s = NeoHookean { e, v }.stress(&f, &Point::global());
     let tr = h[0][0] + h[1][1] + h[2][2];
     for i in 0..3 {
         for j in 0..3 {
@@ -66,7 +133,7 @@ fn small_strain_limit() {
         }
     }
     // orthotropic in the global axes: e = C^-1 sigma with the engineering constants
-    let s = ortho().stress(&f);
+    let s = ortho().stress(&f, &Point::global());
     let (e1, e2, e3, g12, g23, g31, v12, v23, v31) = (
         8000.0, 8000.0, 12000.0, 2857.0, 3677.0, 4444.0, 0.4, 0.3, 0.35,
     );
@@ -99,12 +166,12 @@ fn tangent_matches_truesdell_rate() {
                 }
             }
             let f = mul(&g, &f0);
-            let s = m.stress(&f);
+            let s = m.stress(&f, &qrot());
             let jj = det3(&f);
             s.map(|r| r.map(|x| x * jj))
         };
         let (tp, tm, t0) = (tau(h), tau(-h), tau(0.0));
-        let c = m.tangent(&f0);
+        let c = m.tangent(&f0, &qrot());
         let j0 = det3(&f0);
         let mut worst: f64 = 0.0;
         let scale = t0
@@ -130,4 +197,56 @@ fn tangent_matches_truesdell_rate() {
         }
         assert!(worst < 1e-6, "{n}: tangent mismatch {worst:e}");
     }
+}
+
+#[test]
+fn fibers_carry_tension_only() {
+    let m = fiber(90.0); // along local x
+    let q = Point::global();
+    let mut f = I3;
+    f[0][0] = 1.05; // stretch along the fiber
+    assert!(m.stress(&f, &q)[0][0] > 0.0);
+    f[0][0] = 0.95; // compression: no fiber stress
+    assert!(m.stress(&f, &q).iter().flatten().all(|v| *v == 0.0));
+}
+
+#[test]
+fn local_axes_follow_the_element() {
+    // FEBio FEMat3dLocalElementMap with nodes 1,2,4 of a unit hex rotated about z
+    let (c, s) = (0.6f64, 0.8f64);
+    let r = |p: [f64; 3]| [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]];
+    let x0: Vec<[f64; 3]> = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]]
+        .iter()
+        .map(|p| r(*p))
+        .collect();
+    let q = LocalAxes { n: [1, 2, 4] }.eval(&x0);
+    let expect = [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]];
+    for i in 0..3 {
+        for j in 0..3 {
+            assert!((q[i][j] - expect[i][j]).abs() < 1e-14);
+        }
+    }
+}
+
+#[test]
+fn cylindrical_fiber_is_circumferential_and_tilted() {
+    // FECylindricalVectorGenerator: vector (0,1,1) at a point on the +x side of a z axis
+    // gives a unit vector in the y-z plane (tangential + axial), at 45 degrees
+    let d = FiberDir::Cylindrical {
+        center: [0.0; 3],
+        axis: [0.0, 0.0, 1.0],
+        vector: [0.0, 1.0, 1.0],
+    };
+    let v = d.eval(&[2.0, 0.0, 5.0]);
+    let s = 0.5f64.sqrt();
+    assert!(
+        (v[0]).abs() < 1e-12 && (v[1] - s).abs() < 1e-12 && (v[2] - s).abs() < 1e-12,
+        "{v:?}"
+    );
+    // on the +y side the tangential part points along -x
+    let v = d.eval(&[0.0, 3.0, -1.0]);
+    assert!(
+        (v[0] + s).abs() < 1e-12 && v[1].abs() < 1e-12 && (v[2] - s).abs() < 1e-12,
+        "{v:?}"
+    );
 }

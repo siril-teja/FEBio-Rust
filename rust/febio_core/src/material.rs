@@ -2,16 +2,39 @@
 //! formulations (FEBioMech/FENeoHookean.cpp, FEOrthoElastic.cpp). Each material returns
 //! the Cauchy stress and the spatial elasticity tensor for a deformation gradient F.
 use crate::element::{det3, inv3, Mat3};
-use crate::model::Material;
+use crate::model::{Material, Node};
 
 /// Fourth-order tensor, full storage: c[i][j][k][l].
 pub type Tens4 = [[[[f64; 3]; 3]; 3]; 3];
 
+/// A material point: local material coordinate system (columns = axes, from
+/// [`ElasticMaterial::local_cs`]) and reference position (some fiber generators use it).
+#[derive(Clone, Copy, Debug)]
+pub struct Point {
+    pub q: Mat3,
+    pub r0: [f64; 3],
+}
+
+impl Point {
+    /// global axes, at the origin
+    pub fn global() -> Point {
+        Point {
+            q: I3,
+            r0: [0.0; 3],
+        }
+    }
+}
+
 pub trait ElasticMaterial: Send + Sync {
-    /// Cauchy stress at deformation gradient F
-    fn stress(&self, f: &Mat3) -> Mat3;
+    /// Cauchy stress at deformation gradient F at material point `pt`
+    fn stress(&self, f: &Mat3, pt: &Point) -> Mat3;
     /// spatial elasticity tensor (FEBio's `Tangent`) at deformation gradient F
-    fn tangent(&self, f: &Mat3) -> Tens4;
+    fn tangent(&self, f: &Mat3, pt: &Point) -> Tens4;
+    /// local material coordinate system of an element, from its reference nodal positions
+    /// (FEBio `mat_axis`; identity when the material has none)
+    fn local_cs(&self, _x0: &[[f64; 3]]) -> Mat3 {
+        I3
+    }
 }
 
 fn mul(a: &Mat3, b: &Mat3) -> Mat3 {
@@ -96,7 +119,7 @@ impl NeoHookean {
 }
 
 impl ElasticMaterial for NeoHookean {
-    fn stress(&self, f: &Mat3) -> Mat3 {
+    fn stress(&self, f: &Mat3, _pt: &Point) -> Mat3 {
         let j = det3(f);
         let (lam, mu) = self.lame();
         let b = left_cauchy_green(f);
@@ -109,7 +132,7 @@ impl ElasticMaterial for NeoHookean {
         s
     }
 
-    fn tangent(&self, f: &Mat3) -> Tens4 {
+    fn tangent(&self, f: &Mat3, _pt: &Point) -> Tens4 {
         let j = det3(f);
         let (lam, mu) = self.lame();
         let lam1 = lam / j;
@@ -174,12 +197,13 @@ impl OrthoElastic {
     }
 
     /// K_i, A_i (current texture tensors) for deformation gradient F
-    fn texture(&self, f: &Mat3) -> ([f64; 3], [Mat3; 3]) {
+    fn texture(&self, f: &Mat3, q: &Mat3) -> ([f64; 3], [Mat3; 3]) {
         let c = right_cauchy_green(f);
+        let axes = mul(q, &self.axes);
         let mut k = [0.0; 3];
         let mut a = [[[0.0; 3]; 3]; 3];
         for i in 0..3 {
-            let a0 = [self.axes[0][i], self.axes[1][i], self.axes[2][i]];
+            let a0 = [axes[0][i], axes[1][i], axes[2][i]];
             let mut ca0 = [0.0; 3];
             for r in 0..3 {
                 for s in 0..3 {
@@ -205,10 +229,10 @@ impl OrthoElastic {
 }
 
 impl ElasticMaterial for OrthoElastic {
-    fn stress(&self, f: &Mat3) -> Mat3 {
+    fn stress(&self, f: &Mat3, pt: &Point) -> Mat3 {
         let j = det3(f);
         let b = left_cauchy_green(f);
-        let (k, a) = self.texture(f);
+        let (k, a) = self.texture(f, &pt.q);
         let mut bmi = b;
         for (i, row) in bmi.iter_mut().enumerate() {
             row[i] -= 1.0;
@@ -241,10 +265,10 @@ impl ElasticMaterial for OrthoElastic {
         s
     }
 
-    fn tangent(&self, f: &Mat3) -> Tens4 {
+    fn tangent(&self, f: &Mat3, pt: &Point) -> Tens4 {
         let j = det3(f);
         let b = left_cauchy_green(f);
-        let (k, a) = self.texture(f);
+        let (k, a) = self.texture(f, &pt.q);
         let mut c = [[[[0.0; 3]; 3]; 3]; 3];
         for i in 0..3 {
             dyad4s(&a[i], &b, self.mu[i] * k[i], &mut c);
@@ -259,19 +283,351 @@ impl ElasticMaterial for OrthoElastic {
     }
 }
 
+/// Compressible Holmes-Mow (FEBio "Holmes-Mow", FEBioMech/FEHolmesMow.cpp).
+#[derive(Clone, Debug)]
+pub struct HolmesMow {
+    pub e: f64,
+    pub v: f64,
+    pub beta: f64,
+}
+
+impl HolmesMow {
+    /// (lambda, mu, Ha)
+    fn lame(&self) -> (f64, f64, f64) {
+        let lam = self.v * self.e / ((1.0 + self.v) * (1.0 - 2.0 * self.v));
+        let mu = 0.5 * self.e / (1.0 + self.v);
+        (lam, mu, lam + 2.0 * mu)
+    }
+    /// (b, b^2, eQ, J)
+    fn parts(&self, f: &Mat3) -> (Mat3, Mat3, f64, f64) {
+        let (lam, mu, ha) = self.lame();
+        let j = det3(f);
+        let b = left_cauchy_green(f);
+        let b2 = mul(&b, &b);
+        let i1 = b[0][0] + b[1][1] + b[2][2];
+        let i2 = (i1 * i1 - (b2[0][0] + b2[1][1] + b2[2][2])) / 2.0;
+        let i3 = det3(&b);
+        let eq = (self.beta * ((2.0 * mu - lam) * (i1 - 3.0) + lam * (i2 - 3.0)) / ha).exp()
+            / i3.powf(self.beta);
+        (b, b2, eq, j)
+    }
+}
+
+impl ElasticMaterial for HolmesMow {
+    fn stress(&self, f: &Mat3, _pt: &Point) -> Mat3 {
+        let (lam, mu, ha) = self.lame();
+        let (b, b2, eq, j) = self.parts(f);
+        let i1 = b[0][0] + b[1][1] + b[2][2];
+        let mut s = [[0.0; 3]; 3];
+        for r in 0..3 {
+            for c in 0..3 {
+                s[r][c] = 0.5 / j
+                    * eq
+                    * ((2.0 * mu + lam * (i1 - 1.0)) * b[r][c] - lam * b2[r][c] - ha * I3[r][c]);
+            }
+        }
+        s
+    }
+
+    fn tangent(&self, f: &Mat3, pt: &Point) -> Tens4 {
+        let (lam, _mu, ha) = self.lame();
+        let (b, _b2, eq, j) = self.parts(f);
+        let s = self.stress(f, pt);
+        // 4 beta/Ha J/eQ s⊗s + eQ/J (lam (b⊗b - b⊙b) + Ha I⊙I)
+        let mut c = [[[[0.0; 3]; 3]; 3]; 3];
+        let k1 = 4.0 * self.beta / ha * j / eq;
+        for i in 0..3 {
+            for jj in 0..3 {
+                for k in 0..3 {
+                    for l in 0..3 {
+                        let b4 = 0.5 * (b[i][k] * b[jj][l] + b[i][l] * b[jj][k]);
+                        let i4 = 0.5 * (I3[i][k] * I3[jj][l] + I3[i][l] * I3[jj][k]);
+                        c[i][jj][k][l] = k1 * s[i][jj] * s[k][l]
+                            + eq / j * (lam * (b[i][jj] * b[k][l] - b4) + ha * i4);
+                    }
+                }
+            }
+        }
+        c
+    }
+}
+
+/// Fiber direction in the material's local coordinate system (FEBio fiber generators).
+#[derive(Clone, Debug)]
+pub enum FiberDir {
+    /// a fixed unit vector ("vector", "angles")
+    Fixed([f64; 3]),
+    /// FECylindricalVectorGenerator: `vector` rotated into the plane through the point
+    /// and the axis (depends on the point's reference position)
+    Cylindrical {
+        center: [f64; 3],
+        axis: [f64; 3],
+        vector: [f64; 3],
+    },
+}
+
+fn unit3(v: [f64; 3]) -> [f64; 3] {
+    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if l != 0.0 {
+        [v[0] / l, v[1] / l, v[2] / l]
+    } else {
+        v
+    }
+}
+
+fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// FEBio quatd(v1, v2) as (x, y, z, w): rotation taking v1 to v2
+fn quat_between(v1: [f64; 3], v2: [f64; 3]) -> [f64; 4] {
+    let n = unit3(cross3(v1, v2));
+    let d = dot3(v1, v2);
+    let sina = ((1.0 - d) * 0.5).sqrt();
+    let cosa = ((1.0 + d) * 0.5).sqrt();
+    [n[0] * sina, n[1] * sina, n[2] * sina, cosa]
+}
+
+/// FEBio quatd::RotateVector
+fn quat_rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
+    let [x, y, z, w] = q;
+    if w == 0.0 || (x == 0.0 && y == 0.0 && z == 0.0) {
+        return v;
+    }
+    let qw = v[0] * x + v[1] * y + v[2] * z;
+    let qx = v[0] * w - v[1] * z + v[2] * y;
+    let qy = v[1] * w - v[2] * x + v[0] * z;
+    let qz = v[2] * w - v[0] * y + v[1] * x;
+    [
+        w * qx + x * qw + y * qz - z * qy,
+        w * qy + y * qw + z * qx - x * qz,
+        w * qz + z * qw + x * qy - y * qx,
+    ]
+}
+
+impl FiberDir {
+    /// the (unit) fiber vector at reference position r0, in local coordinates
+    pub fn eval(&self, r0: &[f64; 3]) -> [f64; 3] {
+        match self {
+            FiberDir::Fixed(d) => *d,
+            FiberDir::Cylindrical {
+                center,
+                axis,
+                vector,
+            } => {
+                let p = [r0[0] - center[0], r0[1] - center[1], r0[2] - center[2]];
+                let a = unit3(*axis);
+                let ap = dot3(a, p);
+                let b = unit3([p[0] - a[0] * ap, p[1] - a[1] * ap, p[2] - a[2] * ap]);
+                let e1 = quat_rotate(quat_between([0.0, 0.0, 1.0], a), [1.0, 0.0, 0.0]);
+                quat_rotate(quat_between(e1, b), unit3(*vector))
+            }
+        }
+    }
+}
+
+/// Tension-only exponential-power fiber (FEBio "fiber-exp-pow", FEFiberExpPow).
+#[derive(Clone, Debug)]
+pub struct FiberExpPow {
+    pub alpha: f64,
+    pub beta: f64,
+    pub ksi: f64,
+    pub mu: f64,
+    pub lam0: f64,
+    pub dir: FiberDir,
+}
+
+impl FiberExpPow {
+    /// (In - lam0^2, N = (F n0) ⊗ (F n0), J)
+    fn parts(&self, f: &Mat3, pt: &Point) -> (f64, Mat3, f64) {
+        let d = self.dir.eval(&pt.r0);
+        let q = &pt.q;
+        let mut n0 = [0.0; 3];
+        for (r, v) in n0.iter_mut().enumerate() {
+            *v = q[r][0] * d[0] + q[r][1] * d[1] + q[r][2] * d[2];
+        }
+        let c = right_cauchy_green(f);
+        let mut i_n = 0.0;
+        for r in 0..3 {
+            for s in 0..3 {
+                i_n += n0[r] * c[r][s] * n0[s];
+            }
+        }
+        let mut nt = [0.0; 3];
+        for (r, v) in nt.iter_mut().enumerate() {
+            *v = f[r][0] * n0[0] + f[r][1] * n0[1] + f[r][2] * n0[2];
+        }
+        let mut nn = [[0.0; 3]; 3];
+        for r in 0..3 {
+            for s in 0..3 {
+                nn[r][s] = nt[r] * nt[s];
+            }
+        }
+        (i_n - self.lam0 * self.lam0, nn, det3(f))
+    }
+}
+
+impl ElasticMaterial for FiberExpPow {
+    fn stress(&self, f: &Mat3, pt: &Point) -> Mat3 {
+        let (x, nn, j) = self.parts(f, pt);
+        let mut s = [[0.0; 3]; 3];
+        if x >= f64::EPSILON {
+            let wl = self.ksi * x.powf(self.beta - 1.0) * (self.alpha * x.powf(self.beta)).exp();
+            for r in 0..3 {
+                for c in 0..3 {
+                    s[r][c] = nn[r][c] * 2.0 * wl / j;
+                }
+            }
+            if self.mu != 0.0 {
+                let mut bmi = left_cauchy_green(f);
+                for (i, row) in bmi.iter_mut().enumerate() {
+                    row[i] -= 1.0;
+                }
+                let nb = mul(&nn, &bmi);
+                for r in 0..3 {
+                    for c in 0..3 {
+                        s[r][c] += 0.5 * (nb[r][c] + nb[c][r]) * self.mu / j;
+                    }
+                }
+            }
+        }
+        s
+    }
+
+    fn tangent(&self, f: &Mat3, pt: &Point) -> Tens4 {
+        let (x, nn, j) = self.parts(f, pt);
+        let mut c = [[[[0.0; 3]; 3]; 3]; 3];
+        if x >= f64::EPSILON {
+            let tmp = self.alpha * x.powf(self.beta);
+            let wll =
+                self.ksi * x.powf(self.beta - 2.0) * ((tmp + 1.0) * self.beta - 1.0) * tmp.exp();
+            for i in 0..3 {
+                for jj in 0..3 {
+                    for k in 0..3 {
+                        for l in 0..3 {
+                            c[i][jj][k][l] = nn[i][jj] * nn[k][l] * 4.0 * wll / j;
+                        }
+                    }
+                }
+            }
+            if self.mu != 0.0 {
+                let b = left_cauchy_green(f);
+                dyad4s(&nn, &b, self.mu / j, &mut c);
+            }
+        }
+        c
+    }
+}
+
+/// FEBio "local" material axes (FEMat3dLocalElementMap): built from element nodes
+/// n0, n1, n2 (1-based, e.g. 1,2,4).
+#[derive(Clone, Debug)]
+pub struct LocalAxes {
+    pub n: [usize; 3],
+}
+
+impl LocalAxes {
+    pub fn eval(&self, x0: &[[f64; 3]]) -> Mat3 {
+        let sub = |p: &[f64; 3], q: &[f64; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+        let cross = |p: [f64; 3], q: [f64; 3]| {
+            [
+                p[1] * q[2] - p[2] * q[1],
+                p[2] * q[0] - p[0] * q[2],
+                p[0] * q[1] - p[1] * q[0],
+            ]
+        };
+        let unit = |p: [f64; 3]| {
+            let l = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+            [p[0] / l, p[1] / l, p[2] / l]
+        };
+        let a = unit(sub(&x0[self.n[1] - 1], &x0[self.n[0] - 1]));
+        let d = if self.n[2] != self.n[1] {
+            sub(&x0[self.n[2] - 1], &x0[self.n[0] - 1])
+        } else if (a[1]).abs() > 0.999 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let c = unit(cross(a, d));
+        let b = unit(cross(cross(a, d), a));
+        [[a[0], b[0], c[0]], [a[1], b[1], c[1]], [a[2], b[2], c[2]]]
+    }
+}
+
+/// FEBio "solid mixture" (FEElasticMixture): sum of the component stresses and tangents,
+/// with the mixture's material axes passed to the components.
+pub struct Mixture {
+    pub axes: Option<LocalAxes>,
+    pub parts: Vec<Box<dyn ElasticMaterial>>,
+}
+
+impl ElasticMaterial for Mixture {
+    fn stress(&self, f: &Mat3, pt: &Point) -> Mat3 {
+        let mut s = [[0.0; 3]; 3];
+        for p in &self.parts {
+            let sp = p.stress(f, pt);
+            for r in 0..3 {
+                for c in 0..3 {
+                    s[r][c] += sp[r][c];
+                }
+            }
+        }
+        s
+    }
+    fn tangent(&self, f: &Mat3, pt: &Point) -> Tens4 {
+        let mut c = [[[[0.0; 3]; 3]; 3]; 3];
+        for p in &self.parts {
+            let cp = p.tangent(f, pt);
+            for (x, y) in c
+                .iter_mut()
+                .flatten()
+                .flatten()
+                .flatten()
+                .zip(cp.iter().flatten().flatten().flatten())
+            {
+                *x += y;
+            }
+        }
+        c
+    }
+    fn local_cs(&self, x0: &[[f64; 3]]) -> Mat3 {
+        self.axes.as_ref().map(|a| a.eval(x0)).unwrap_or(I3)
+    }
+}
+
 /// Build a material from a `.feb` material definition.
 pub fn from_model(m: &Material) -> Result<Box<dyn ElasticMaterial>, String> {
+    from_tree(&m.tree)
+}
+
+fn from_tree(t: &Node) -> Result<Box<dyn ElasticMaterial>, String> {
+    let kind = t.attr("type").unwrap_or("");
     let p = |n: &str| {
-        m.param(n)
-            .ok_or_else(|| format!("material {:?} ({}): missing parameter {n}", m.name, m.kind))
+        t.child(n)
+            .and_then(|c| c.value())
+            .ok_or_else(|| format!("material '{kind}': missing parameter {n}"))
     };
-    match m.kind.as_str() {
+    let opt = |n: &str, d: f64| t.child(n).and_then(|c| c.value()).unwrap_or(d);
+    match kind {
         "neo-Hookean" => Ok(Box::new(NeoHookean {
             e: p("E")?,
             v: p("v")?,
         })),
+        "Holmes-Mow" => Ok(Box::new(HolmesMow {
+            e: p("E")?,
+            v: p("v")?,
+            beta: p("beta")?,
+        })),
         "orthotropic elastic" => {
-            if m.tree.child("mat_axis").is_some() {
+            if t.child("mat_axis").is_some() {
                 return Err("orthotropic elastic: mat_axis is not supported yet".into());
             }
             Ok(Box::new(OrthoElastic::new(
@@ -285,6 +641,99 @@ pub fn from_model(m: &Material) -> Result<Box<dyn ElasticMaterial>, String> {
                 p("v23")?,
                 p("v31")?,
             )?))
+        }
+        "fiber-exp-pow" => {
+            let fib = t.child("fiber").ok_or("fiber-exp-pow: missing <fiber>")?;
+            let dir = match fib.attr("type") {
+                Some("angles") => {
+                    let th = fib
+                        .child("theta")
+                        .and_then(|c| c.value())
+                        .unwrap_or(0.0)
+                        .to_radians();
+                    let ph = fib
+                        .child("phi")
+                        .and_then(|c| c.value())
+                        .unwrap_or(90.0)
+                        .to_radians();
+                    FiberDir::Fixed([th.cos() * ph.sin(), th.sin() * ph.sin(), ph.cos()])
+                }
+                Some("vector") => {
+                    let v: Vec<f64> = fib
+                        .text
+                        .split(',')
+                        .filter_map(|x| x.trim().parse().ok())
+                        .collect();
+                    if v.len() != 3 {
+                        return Err("fiber vector: expected 3 components".into());
+                    }
+                    FiberDir::Fixed(unit3([v[0], v[1], v[2]]))
+                }
+                Some("cylindrical") => {
+                    let v3 = |n: &str, d: [f64; 3]| -> Result<[f64; 3], String> {
+                        match fib.child(n) {
+                            None => Ok(d),
+                            Some(c) => {
+                                let v: Vec<f64> = c
+                                    .text
+                                    .split(',')
+                                    .filter_map(|x| x.trim().parse().ok())
+                                    .collect();
+                                if v.len() == 3 {
+                                    Ok([v[0], v[1], v[2]])
+                                } else {
+                                    Err(format!("cylindrical fiber: bad <{n}>"))
+                                }
+                            }
+                        }
+                    };
+                    FiberDir::Cylindrical {
+                        center: v3("center", [0.0; 3])?,
+                        axis: v3("axis", [0.0, 0.0, 1.0])?,
+                        vector: v3("vector", [1.0, 0.0, 0.0])?,
+                    }
+                }
+                o => return Err(format!("fiber type {o:?} is not supported yet")),
+            };
+            if t.child("mat_axis").is_some() {
+                return Err("fiber-exp-pow: own mat_axis is not supported yet".into());
+            }
+            Ok(Box::new(FiberExpPow {
+                alpha: opt("alpha", 0.0),
+                beta: opt("beta", 2.0),
+                ksi: opt("ksi", 0.0),
+                mu: opt("mu", 0.0),
+                lam0: opt("lam0", 1.0),
+                dir,
+            }))
+        }
+        "solid mixture" => {
+            let axes = match t.child("mat_axis") {
+                None => None,
+                Some(a) if a.attr("type") == Some("local") => {
+                    let n: Vec<usize> = a
+                        .text
+                        .split(',')
+                        .filter_map(|x| x.trim().parse().ok())
+                        .collect();
+                    let mut n3 = [1, 2, 4];
+                    if n.len() == 3 && n.iter().any(|&x| x > 0) {
+                        n3 = [n[0], n[1], if n[2] > 0 { n[2] } else { n[1] }];
+                    }
+                    Some(LocalAxes { n: n3 })
+                }
+                Some(a) => {
+                    return Err(format!(
+                        "mat_axis type {:?} is not supported yet",
+                        a.attr("type")
+                    ))
+                }
+            };
+            let parts = t
+                .children_named("solid")
+                .map(from_tree)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Box::new(Mixture { axes, parts }))
         }
         k => Err(format!("material type '{k}' is not supported yet")),
     }
