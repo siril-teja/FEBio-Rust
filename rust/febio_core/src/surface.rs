@@ -29,7 +29,8 @@ pub struct FacetTraits {
     pub hs: Vec<Vec<f64>>,
 }
 
-fn facet_shape(kind: &ElemType, r: f64, s: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+/// shape functions and their r, s derivatives of a facet at (r, s)
+pub fn facet_shape(kind: &ElemType, r: f64, s: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
     match kind {
         ElemType::Quad4 => (
             vec![

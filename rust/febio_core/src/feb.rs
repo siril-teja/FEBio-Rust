@@ -283,9 +283,11 @@ fn read_mesh(
                         .attribute("surface")
                         .map(String::from)
                         .unwrap_or_else(|| text_of(c).trim().to_string());
+                    // 2.5's "slave" surface is FEBio's primary surface (the one
+                    // integrated over), "master" the secondary one
                     match c.tag_name().name() {
-                        "master" | "primary" => primary = s,
-                        "slave" | "secondary" => secondary = s,
+                        "slave" | "primary" => primary = s,
+                        "master" | "secondary" => secondary = s,
                         _ => {}
                     }
                 }

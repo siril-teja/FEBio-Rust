@@ -210,7 +210,8 @@ const MODEL: &str = r#"<?xml version="1.0" encoding="ISO-8859-1"?>
       <elem id="2">5,6,7,8,9,10,11,12</elem>
     </Elements>
     <Surface name="bottom"><quad4 id="1">1,4,3,2</quad4></Surface>
-    <SurfacePair name="pair"><master surface="bottom"/><slave surface="bottom"/></SurfacePair>
+    <SurfacePair name="pair"><master surface="top"/><slave surface="bottom"/></SurfacePair>
+    <Surface name="top"><quad4 id="1">9,10,11,12</quad4></Surface>
     <DiscreteSet name="lig"><delem>1,9</delem></DiscreteSet>
     <DiscreteSet name="lig"><delem>2,10</delem></DiscreteSet>
   </Geometry>
@@ -240,7 +241,7 @@ const MODEL: &str = r#"<?xml version="1.0" encoding="ISO-8859-1"?>
 #[test]
 fn model_springs_loads_and_rigid_bodies() {
     let m = read_str(MODEL).unwrap();
-    assert_eq!(m.surface_pairs["pair"], ("bottom".into(), "bottom".into()));
+    assert_eq!(m.surface_pairs["pair"], ("bottom".into(), "top".into()));
     let lcs = LoadCurves::from_model(&m).unwrap();
     assert_eq!(lcs.curves.len(), 3);
     // both <discrete> entries use the first set named "lig" (FEBio's FindDiscreteSet)
