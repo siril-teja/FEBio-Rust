@@ -82,6 +82,7 @@ Status: ✅ done · 🔄 in progress · ⬜ planned
 | 4.6 | Rigid bodies, nonlinear springs, pressure loads | ✅ |
 | 4.7 | Sliding-elastic contact | ✅ |
 | 4.8 | `sliding2` contact | ✅ |
+| 4.8b | Node-on-facet contact (`sliding_with_gaps`, used by 49F L1–L5 hybrid) | ✅ |
 | 4.9 | Log and `.xplt` output (FEBio Studio compatible) | ⬜ |
 | 4.10 | Python bindings (PyO3, NumPy arrays) | ⬜ |
 | 4.11 | Gate: Finley models match C++ FEBio | ⬜ |

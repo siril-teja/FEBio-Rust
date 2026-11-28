@@ -17,6 +17,7 @@
 use febio_core::contact::SlidingElastic;
 use febio_core::forces::internal_forces;
 use febio_core::loadcurve::LoadCurves;
+use febio_core::node_facet::NodeOnFacet;
 use febio_core::rigid::RigidSystem;
 use febio_core::spring::Springs;
 use febio_core::surface::PressureLoad;
@@ -83,6 +84,7 @@ fn main() {
     let mut ifs = SlidingElastic::from_model(&m).unwrap();
     let mut fc = vec![[0.0; 3]; n];
     let (mut gmax, mut gdiff, mut pmax, mut pdiff) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let (mut gcmax, mut gcdiff) = (0.0f64, 0.0f64);
     let (mut facets, mut contact_facets) = (0usize, 0usize);
     for ci in ifs.iter_mut() {
         ci.init_penalty(&m).unwrap();
@@ -124,6 +126,63 @@ fn main() {
                     );
                 }
                 gdiff = gdiff.max((g - theirs[f][0]).abs());
+                if theirs[f][1] > 0.0 {
+                    gcmax = gcmax.max(theirs[f][0].abs());
+                    gcdiff = gcdiff.max((g - theirs[f][0]).abs());
+                }
+                pdiff = pdiff.max((p - theirs[f][1]).abs());
+                facets += 1;
+                if theirs[f][1] != 0.0 {
+                    contact_facets += 1;
+                }
+            }
+        }
+    }
+    // node-on-facet interfaces: face values are averages over the facet's nodes
+    let mut nofs = NodeOnFacet::from_model(&m).unwrap();
+    for ci in nofs.iter_mut() {
+        ci.init_penalty(&m).unwrap();
+        for (_, ndk) in &steps[..steps.len() - 1] {
+            ci.update(&pos(ndk));
+        }
+        ci.update(&x);
+        ci.add_forces(&m.nodes, &x, &mut fc);
+        for s in [&ci.primary, &ci.secondary] {
+            let theirs = &faces[&s.name];
+            for (f, facet) in s.facets.iter().enumerate() {
+                let k = facet.len() as f64;
+                let local = |a: &usize| s.nodes.iter().position(|b| b == a).unwrap();
+                let g = facet.iter().map(|a| s.data[local(a)].gap).sum::<f64>() / k;
+                let p = facet.iter().map(|a| s.data[local(a)].ln).sum::<f64>() / k;
+                if std::env::var("CCHECK_VERBOSE").is_ok()
+                    && ((p - theirs[f][1]).abs() > 1e-10 || (g - theirs[f][0]).abs() > 1e-8)
+                {
+                    let nd: Vec<String> = facet
+                        .iter()
+                        .map(|a| {
+                            let d = &s.data[local(a)];
+                            format!(
+                                "{:?}/{:.5},{:.5}/{:.4e}/{:.4e}/eps{:.6e}",
+                                d.pme, d.rs[0], d.rs[1], d.gap, d.ln, d.eps
+                            )
+                        })
+                        .collect();
+                    eprintln!(
+                        "{} facet {}: g {g:.6e} vs {:.6e} p {p:.9e} vs {:.9e} | {}",
+                        s.name,
+                        f + 1,
+                        theirs[f][0],
+                        theirs[f][1],
+                        nd.join(" ")
+                    );
+                }
+                gmax = gmax.max(theirs[f][0].abs());
+                pmax = pmax.max(theirs[f][1].abs());
+                gdiff = gdiff.max((g - theirs[f][0]).abs());
+                if theirs[f][1] > 0.0 {
+                    gcmax = gcmax.max(theirs[f][0].abs());
+                    gcdiff = gcdiff.max((g - theirs[f][0]).abs());
+                }
                 pdiff = pdiff.max((p - theirs[f][1]).abs());
                 facets += 1;
                 if theirs[f][1] != 0.0 {
@@ -134,12 +193,13 @@ fn main() {
     }
     let rel = |d: f64, s: f64| if s > 0.0 { d / s } else { d };
     println!(
-        "t={t}: {} interfaces, {facets} facets ({contact_facets} in contact): gap max diff / max |gap| {:.3e}, pressure max diff / max pressure {:.3e} (max gap {:.3e}, max pressure {:.3e})",
-        ifs.len(),
+        "t={t}: {} interfaces, {facets} facets ({contact_facets} in contact): gap max diff / max |gap| {:.3e}, pressure max diff / max pressure {:.3e} (max gap {:.3e}, max pressure {:.3e}); facets in contact: gap max diff / max |gap| {:.3e}",
+        ifs.len() + nofs.len(),
         rel(gdiff, gmax),
         rel(pdiff, pmax),
         gmax,
-        pmax
+        pmax,
+        rel(gcdiff, gcmax)
     );
     if !eq {
         return;
@@ -165,6 +225,13 @@ fn main() {
                 .chain(c.secondary.nodes.iter())
                 .copied()
         })
+        .chain(nofs.iter().flat_map(|c| {
+            c.primary
+                .nodes
+                .iter()
+                .chain(c.secondary.nodes.iter())
+                .copied()
+        }))
         .collect();
     let (mut cmax, mut res, mut res0, mut rint) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     for &i in &cnodes {
@@ -175,11 +242,20 @@ fn main() {
         // our internal forces against FEBio's
         rint = rint.max(norm(&[fi[i][0] + r[0], fi[i][1] + r[1], fi[i][2] + r[2]]));
         cmax = cmax.max(norm(&fc[i]));
-        res = res.max(norm(&[
+        let ri = norm(&[
             fi[i][0] - fp[i][0] - fc[i][0],
             fi[i][1] - fp[i][1] - fc[i][1],
             fi[i][2] - fp[i][2] - fc[i][2],
-        ]));
+        ]);
+        if std::env::var("CCHECK_VERBOSE").is_ok() && ri > 0.5 * res && ri > 0.0 {
+            eprintln!(
+                "node {}: residual {ri:.3e}, contact force {:.3e}, internal {:.3e}",
+                m.node_ids[i],
+                norm(&fc[i]),
+                norm(&fi[i])
+            );
+        }
+        res = res.max(ri);
         // the same without contact forces, for scale
         res0 = res0.max(norm(&[
             fi[i][0] - fp[i][0],

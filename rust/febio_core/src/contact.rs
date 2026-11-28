@@ -808,7 +808,7 @@ impl SlidingInterface {
         for s in [&mut self.primary, &mut self.secondary] {
             for f in 0..s.facets.len() {
                 let eps = if auto {
-                    auto_penalty(m, &s.facets[f], &s.traits, &s.kind)?
+                    auto_penalty_facet(m, &s.facets[f], &s.traits, &s.kind, None)?
                 } else {
                     1.0
                 };
@@ -1307,12 +1307,15 @@ fn point_stiffness(
     (nodes, ke)
 }
 
-/// FEContactInterface::AutoPenalty for one facet (0 when it has no elastic parent element)
-fn auto_penalty(
+/// FEContactInterface::AutoPenalty for one facet (0 when it has no elastic parent element).
+/// The facet area is integrated with the surface's rule `tr` (FESurface::FaceArea), or,
+/// when given, with the nodal rule of node-on-facet surfaces (its weights).
+pub fn auto_penalty_facet(
     m: &Model,
     facet: &[usize],
     tr: &FacetTraits,
     kind: &ElemType,
+    nodal: Option<(&[[f64; 2]], &[f64])>,
 ) -> Result<f64, String> {
     // parent element: the first solid element containing all facet nodes
     let mut parent = None;
@@ -1389,7 +1392,24 @@ fn auto_penalty(
     }
     let eps = 1.0 / nn;
     let xf: Vec<[f64; 3]> = facet.iter().map(|&a| m.nodes[a]).collect();
-    let area = tr.area(&xf);
+    let area = match nodal {
+        None => tr.area(&xf),
+        Some((pts, w)) => pts
+            .iter()
+            .zip(w)
+            .map(|(p, wi)| {
+                let (_, hr, hs) = facet_shape(kind, p[0], p[1]);
+                let (mut a, mut b) = ([0.0; 3], [0.0; 3]);
+                for (k, x) in xf.iter().enumerate() {
+                    for i in 0..3 {
+                        a[i] += hr[k] * x[i];
+                        b[i] += hs[k] * x[i];
+                    }
+                }
+                norm(&cross(&a, &b)) * wi
+            })
+            .sum(),
+    };
     let vol = et.volume(&x0);
     if vol == 0.0 {
         return Ok(0.0);

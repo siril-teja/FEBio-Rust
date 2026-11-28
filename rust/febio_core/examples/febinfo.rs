@@ -70,13 +70,21 @@ fn main() {
         }
         Err(e) => println!("unsupported: sliding contact: {e}"),
     }
+    match febio_core::node_facet::NodeOnFacet::from_model(&m) {
+        Ok(c) => println!("node-on-facet interfaces {}", c.len()),
+        Err(e) => println!("unsupported: node-on-facet contact: {e}"),
+    }
     if let Some(sec) = m.section("Contact") {
         let mut other: std::collections::BTreeMap<&str, usize> = Default::default();
         for c in sec.children_named("contact") {
             let ty = c.attr("type").unwrap_or("");
             if !matches!(
                 ty,
-                "sliding-elastic" | "sliding-tension-compression" | "sliding2"
+                "sliding-elastic"
+                    | "sliding-tension-compression"
+                    | "sliding2"
+                    | "sliding_with_gaps"
+                    | "sliding-node-on-facet"
             ) {
                 *other.entry(ty).or_default() += 1;
             }
