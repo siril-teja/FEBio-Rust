@@ -12,6 +12,38 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [1.15.0] - 2026-11-30
+
+### Added
+- **Rust static solver: contact** (ROADMAP 4.1c). With it, the Finley spine models solve end to end in Rust.
+  - **Interfaces:** sliding-elastic, sliding2 and node-on-facet.
+  - **Initialization:** auto penalties and an initial projection at activation.
+  - **Each update:** the interfaces are projected at every kinematic update (FEBio's `UpdateModel`), add their forces to every residual, and add their stiffness to every reformation, including at rigid nodes.
+  - **Matrix pattern:** it grows with the contact couplings.
+  - **Augmented Lagrangian:** augmentations run after convergence, as in FEBio's `DoAugmentations`: the residual is recomputed and the reformation counter reset.
+  - **Retries:** a failed step restores the contact state.
+- **Biphasic-module semantics** for `<Module type="biphasic">` (FEBiphasicSolver): the step increment is accumulated without rotation composition, and the displacement norm runs over the nodal displacement dofs, with each rigid node counting its body's translation.
+- **QoIs:** `StaticSolver::qoi` and the `solve` example report the spine QoIs, defined as in `rust/bench/qoi.py`:
+  - rigid-body rotation;
+  - nucleus pressure;
+  - contact force on each surface, taken from the last residual evaluation as in FEBio's plot output.
+- **Tests and benchmarks:**
+  - `scheck.py` (in CI) adds six contact cases: sliding-elastic, sliding2 and node-on-facet, on hex8 and tet10, with penalty and augmented Lagrangian enforcement. They match FEBio's iterations on every step; displacements agree to ≤9e-13.
+  - New `rust/bench/core/fsolve.py` runs Finley models with FEBio and with Rust and compares them.
+
+### Fixed
+- **sliding2 symmetric stiffness:** as in FEBio, the projection term's mirrored part moves each 3×3 node block to the transposed position without transposing it.
+- **fiber-exp-pow tension test:** In − 1 ≥ ε is now evaluated with FEBio's operation order. This covers the angles conversion θ·π/180, the reciprocal-norm unit fiber vector, and n0·(C n0). At the reference state In − 1 is pure round-off, so this decides whether the fiber tangent enters the first reformation.
+
+### Validation (Finley et al. 2018, L4–L5, 4 threads; FEBio with PARDISO)
+| model | equations | steps | iterations (FEBio = Rust) | ROM | IDP | facet force | FEBio | Rust |
+|---|---|---|---|---|---|---|---|---|
+| 59F hybrid (sliding2) | 49,971 | 100 | 378, every step equal | 4.5e-13 | 1.5e-10 | (no contact) | 165 s | 113 s |
+| 49F hex (sliding2) | 110,508 | 100 | 368, every step equal | 5.9e-13 | 1.3e-10 | 5.4e-9 | 400 s | 251 s |
+| 49F hybrid (sliding-elastic) | 112,764 | 15 | 97, every step equal | 2.9e-14 | 2.3e-10 | (no contact) | 99 s | 59 s |
+
+QoI columns are relative differences between Rust and FEBio. FEBio's IDP and facet force come from its float32 plot file.
+
 ## [1.14.0] - 2026-11-29
 
 ### Added
