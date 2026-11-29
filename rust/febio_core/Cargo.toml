@@ -8,3 +8,4 @@ publish = false
 
 [dependencies]
 roxmltree = "0.20"
+febio_rs_solver = { path = "../febio_rs_solver" }

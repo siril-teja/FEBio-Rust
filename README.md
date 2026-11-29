@@ -79,7 +79,7 @@ How the deterministic mode works:
 | Path | Contents |
 |---|---|
 | `rust/febio_rs_solver/` | Rust solver crate (C ABI, tests) |
-| `rust/febio_core/` | Rust FE core (Phase 4): `.feb` reader, solid elements, materials, springs, pressure loads, rigid bodies, sliding-elastic, sliding2 and node-on-facet contact (no solver yet) |
+| `rust/febio_core/` | Rust FE core (Phase 4): `.feb` reader, solid elements, materials, springs, pressure loads, rigid bodies, sliding-elastic, sliding2 and node-on-facet contact; static solver for solids, BCs, springs and pressure loads (rigid bodies and contact not yet in the solver) |
 | `NumCore/RustSolver.*` | FEBio wrapper for the Rust solver |
 | `python/febio_rs/` | Python driver: run `febio4`, read log and plot files, spine QoIs ([python/README.md](python/README.md)) |
 | `rust/bench/` | benchmark models, regression and benchmark scripts |
