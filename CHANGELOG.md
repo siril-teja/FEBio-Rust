@@ -12,6 +12,20 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [1.13.0] - 2026-11-29
+
+### Added
+- **Rust FE core: static nonlinear solver** (ROADMAP 4.1a), `febio_core::solver::StaticSolver`, a port of FEBio's solid-mechanics solution loop. Models now solve end to end in Rust when they use solids, fixed and prescribed nodal BCs, discrete springs and pressure loads.
+  - **Time stepping:** fixed steps, or FEBio's automatic stepper (`opt_iter`, `dtmin`, `dtmax` with its load curve's must points, retries with `aggressiveness`/`cutback`), restarting failed steps from the last converged state.
+  - **Quasi-Newton:** FEBio's BFGS (`max_ups`, `cmax`, cycling buffer), line search (`lstol`, `lsmin`, `lsiter`), convergence on `dtol`/`etol`/`rtol`, reformations on divergence or a failed line search, `max_refs`, `min_residual`, `max_residual`.
+  - **Equations and BCs:** FEBio's numbering; prescribed dofs carry a unit diagonal and their stiffness columns go to the right-hand side.
+  - **Stiffness:** material + geometric element stiffness, springs and follower pressure, assembled into a symmetric (lower CSC) or non-symmetric (CSR) matrix and factored by the Rust sparse direct solver.
+  - **Controls:** 2.5 and 4.0 `<Control>` (`<solver>`, `<qn_method>`, `<time_stepper>`). Unsupported controls, rigid bodies and contact are refused (4.1b, 4.1c).
+  - **Deterministic:** bit-identical results across runs and thread counts.
+  - New example `solve` (solve a `.feb`, write displacements and per-step iterations).
+- **`rust/bench/core/scheck.py`** (in CI): FEBio and the Rust solver on the same models (neo-Hookean block, prescribed compression + shear, follower pressure, nonlinear springs; hex8/tet10; symmetric/non-symmetric; fixed and automatic steps with must points; a step that needs retries). Same converged times, iterations and retries on every step; final displacements agree to 1.7e-12 (relative). Where FEBio gives up after its retries, the Rust solver fails at the same time.
+  - Unit tests: homogeneous uniaxial stretch against the closed-form neo-Hookean solution; controls; determinism across thread counts.
+
 ## [1.12.0] - 2026-11-28
 
 ### Added

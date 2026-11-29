@@ -28,6 +28,10 @@
 //! contact facets.
 //!
 //! [`node_facet`]: FEBio's node-on-facet sliding contact (`sliding_with_gaps`).
+//!
+//! 4.1a: [`solver`]: FEBio's static solution loop (time stepping, BFGS, line search,
+//! convergence, reformations) for solids, springs, pressure loads and nodal boundary
+//! conditions, with the Rust sparse direct solver.
 pub mod contact;
 pub mod element;
 pub mod feb;
@@ -37,6 +41,7 @@ pub mod material;
 pub mod model;
 pub mod node_facet;
 pub mod rigid;
+pub mod solver;
 pub mod spring;
 pub mod surface;
 

@@ -103,7 +103,7 @@ jobs:
       - name: Regression (PARDISO vs Rust), spine smoke test, Rust-core checks
         if: github.event_name != 'push'
         # both on 2 threads, side by side on the 4-core runner; the Rust-core checks
-        # (elements, materials, loads, rigid bodies; then contact) run one after the other
+        # (elements, materials, loads, rigid bodies; contact; the static solver) run one after the other
         run: |
           python3 rust/bench/finley/ci_smoke.py --febio cmbuild/bin/febio4 --workdir "$RUNNER_TEMP/smoke" \
             --threads 2 --md ci_smoke.md > ci_smoke.log 2>&1 & smoke=$!
@@ -111,12 +111,14 @@ jobs:
               --models 59F_L45_hybrid,49F_L15_tet10 --steps 1 --threads 1 > jcheck.log 2>&1; j1=$?
             python3 rust/bench/core/ccheck.py --febio cmbuild/bin/febio4 --workdir "$RUNNER_TEMP/ccheck" \
               --threads 1 > ccheck.log 2>&1; j2=$?
-            exit $(( j1 || j2 )); } & jc=$!
+            python3 rust/bench/core/scheck.py --febio cmbuild/bin/febio4 --workdir "$RUNNER_TEMP/scheck" \
+              --threads 1 > scheck.log 2>&1; j3=$?
+            exit $(( j1 || j2 || j3 )); } & jc=$!
           python3 rust/bench/ci_regression.py --febio cmbuild/bin/febio4 --workdir "$RUNNER_TEMP/runs" \
             --threads 2 --tol 1e-9 --json ci_regression.json --md ci_regression.md; reg=$?
           wait $smoke; sm=$?
           wait $jc; jk=$?
-          cat ci_smoke.log; tail -n 20 jcheck.log; tail -n 6 ccheck.log
+          cat ci_smoke.log; tail -n 20 jcheck.log; tail -n 6 ccheck.log; cat scheck.log
           exit $(( reg || sm || jk ))
       - name: Summary
         if: always() && github.event_name != 'push'
