@@ -366,6 +366,13 @@ pub enum FiberDir {
     },
 }
 
+/// FEBio vec3d::normalized: v times the reciprocal of its length
+fn normalized(v: [f64; 3]) -> [f64; 3] {
+    let d = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let d = if d == 0.0 { 1.0 } else { 1.0 / d };
+    [v[0] * d, v[1] * d, v[2] * d]
+}
+
 fn unit3(v: [f64; 3]) -> [f64; 3] {
     let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     if l != 0.0 {
@@ -448,19 +455,22 @@ pub struct FiberExpPow {
 impl FiberExpPow {
     /// (In - lam0^2, N = (F n0) ⊗ (F n0), J)
     fn parts(&self, f: &Mat3, pt: &Point) -> (f64, Mat3, f64) {
-        let d = self.dir.eval(&pt.r0);
+        // FEVec3dValuator::unitVector: the generator's vector times 1/|v|
+        let d = normalized(self.dir.eval(&pt.r0));
         let q = &pt.q;
         let mut n0 = [0.0; 3];
         for (r, v) in n0.iter_mut().enumerate() {
             *v = q[r][0] * d[0] + q[r][1] * d[1] + q[r][2] * d[2];
         }
+        // n0 * (C * n0), in FEBio's operation order: the tension test In - 1 >= eps decides
+        // at the reference state on round-off, so it must round as FEBio's does
         let c = right_cauchy_green(f);
-        let mut i_n = 0.0;
-        for r in 0..3 {
-            for s in 0..3 {
-                i_n += n0[r] * c[r][s] * n0[s];
-            }
-        }
+        let cn = [
+            n0[0] * c[0][0] + n0[1] * c[0][1] + n0[2] * c[0][2],
+            n0[0] * c[0][1] + n0[1] * c[1][1] + n0[2] * c[1][2],
+            n0[0] * c[0][2] + n0[1] * c[1][2] + n0[2] * c[2][2],
+        ];
+        let i_n = n0[0] * cn[0] + n0[1] * cn[1] + n0[2] * cn[2];
         let mut nt = [0.0; 3];
         for (r, v) in nt.iter_mut().enumerate() {
             *v = f[r][0] * n0[0] + f[r][1] * n0[1] + f[r][2] * n0[2];
@@ -646,16 +656,13 @@ fn from_tree(t: &Node) -> Result<Box<dyn ElasticMaterial>, String> {
             let fib = t.child("fiber").ok_or("fiber-exp-pow: missing <fiber>")?;
             let dir = match fib.attr("type") {
                 Some("angles") => {
-                    let th = fib
-                        .child("theta")
-                        .and_then(|c| c.value())
-                        .unwrap_or(0.0)
-                        .to_radians();
-                    let ph = fib
-                        .child("phi")
-                        .and_then(|c| c.value())
-                        .unwrap_or(90.0)
-                        .to_radians();
+                    // FESphericalAnglesVectorGenerator: angle * PI / 180
+                    let th = fib.child("theta").and_then(|c| c.value()).unwrap_or(0.0)
+                        * std::f64::consts::PI
+                        / 180.0;
+                    let ph = fib.child("phi").and_then(|c| c.value()).unwrap_or(90.0)
+                        * std::f64::consts::PI
+                        / 180.0;
                     FiberDir::Fixed([th.cos() * ph.sin(), th.sin() * ph.sin(), ph.cos()])
                 }
                 Some("vector") => {

@@ -436,6 +436,8 @@ pub struct StaticSolver<'a> {
     pub biphasic: bool,
     /// equation lists added to the matrix pattern by contact
     extra: Vec<Vec<i64>>,
+    /// total contact force of every sliding-interface surface at the last residual
+    surface_forces: Vec<(String, [f64; 3])>,
     /// nodal displacements (all nodes)
     pub u: Vec<[f64; 3]>,
     /// total displacement of the converged state, and the step increment (by equation)
@@ -684,6 +686,7 @@ impl<'a> StaticSolver<'a> {
                 .as_deref()
                 .is_some_and(|s| s.eq_ignore_ascii_case("biphasic")),
             extra: Vec::new(),
+            surface_forces: Vec::new(),
             u: vec![[0.0; 3]; n],
             ut: vec![0.0; neq],
             ui_step: vec![0.0; neq],
@@ -916,15 +919,35 @@ impl<'a> StaticSolver<'a> {
         }
     }
 
-    /// contact forces at the current positions (releases points out of contact)
+    /// contact forces at the current positions (releases points out of contact); also
+    /// records each contact surface's total contact force, as FEBio's LoadVector does
+    /// (the plotted "contact force" is the last residual evaluation's)
     fn contact_forces(&mut self, x: &[[f64; 3]]) -> Vec<[f64; 3]> {
         let mut fc = vec![[0.0; 3]; x.len()];
+        let mut surf = Vec::new();
+        let mut fi = vec![[0.0; 3]; x.len()];
         for c in &mut self.sliding {
-            c.add_forces(x, &mut fc);
+            fi.iter_mut().for_each(|v| *v = [0.0; 3]);
+            c.add_forces(x, &mut fi);
+            for s in [&c.primary, &c.secondary] {
+                let mut tot = [0.0; 3];
+                for &n in &s.nodes {
+                    for i in 0..3 {
+                        tot[i] += fi[n][i];
+                    }
+                }
+                surf.push((s.name.clone(), tot));
+            }
+            for (a, v) in fc.iter_mut().zip(&fi) {
+                for i in 0..3 {
+                    a[i] += v[i];
+                }
+            }
         }
         for c in &self.node_facet {
             c.add_forces(&self.m.nodes, x, &mut fc);
         }
+        self.surface_forces = surf;
         fc
     }
 
@@ -1757,11 +1780,7 @@ impl<'a> StaticSolver<'a> {
                 None => q.idp.push((name, sum, n)),
             }
         }
-        for c in &mut self.sliding {
-            let f = c.surface_forces(&x);
-            q.facet_force.push((c.primary.name.clone(), f[0]));
-            q.facet_force.push((c.secondary.name.clone(), f[1]));
-        }
+        q.facet_force.extend(self.surface_forces.iter().cloned());
         for c in &self.node_facet {
             let f = c.surface_forces(&self.m.nodes, &x);
             q.facet_force.push((c.primary.name.clone(), f[0]));
