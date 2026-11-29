@@ -962,6 +962,22 @@ impl SlidingInterface {
         }
     }
 
+    /// total contact force on the primary and on the secondary surface (FEBio's m_Ft:
+    /// the contact forces at each surface's nodes)
+    pub fn surface_forces(&mut self, x: &[[f64; 3]]) -> [[f64; 3]; 2] {
+        let mut f = vec![[0.0; 3]; x.len()];
+        self.add_forces(x, &mut f);
+        let mut out = [[0.0; 3]; 2];
+        for (k, s) in [&self.primary, &self.secondary].into_iter().enumerate() {
+            for &n in &s.nodes {
+                for i in 0..3 {
+                    out[k][i] += f[n][i];
+                }
+            }
+        }
+        out
+    }
+
     /// FEBio's frictionless contact stiffness at current positions x: one matrix per
     /// integration point in contact. Releases points that are not in contact.
     pub fn stiffness(&mut self, x: &[[f64; 3]]) -> Vec<ContactMatrix> {
@@ -1274,7 +1290,9 @@ fn point_stiffness(
             }
         }
     }
-    // c. variation of the projection on the secondary surface: Pb = n x mb
+    // c. variation of the projection on the secondary surface: Pb = n x mb (in cm: its
+    // symmetric form differs from the b-term's)
+    let mut cm = vec![vec![0.0; 3 * nd]; 3 * nd];
     let nb = unit(cross(&gmc0, &gmc1));
     for k in 0..nm {
         let mb = [
@@ -1285,17 +1303,21 @@ fn point_stiffness(
         for l in 0..nd {
             for i in 0..3 {
                 for j in 0..3 {
-                    bm[3 * (k + ns) + i][3 * l + j] -= tmpb * nvec[l] * nb[i] * mb[j];
+                    cm[3 * (k + ns) + i][3 * l + j] -= tmpb * nvec[l] * nb[i] * mb[j];
                 }
             }
         }
     }
+    // FEBio's symmetric sliding2 stiffness: 0.5 (B + B^T) for the b-term, but for the
+    // c-term the mirrored contribution moves each 3x3 node block to the transposed block
+    // position without transposing it
+    let cmirror = |r: usize, c: usize| cm[3 * (c / 3) + r % 3][3 * (r / 3) + c % 3];
     for r in 0..3 * nd {
         for c in 0..3 * nd {
             ke[r][c] += if symm {
-                0.5 * kbc * (bm[r][c] + bm[c][r])
+                0.5 * kbc * (bm[r][c] + bm[c][r] + cm[r][c] + cmirror(r, c))
             } else {
-                kbc * bm[r][c]
+                kbc * (bm[r][c] + cm[r][c])
             };
         }
     }

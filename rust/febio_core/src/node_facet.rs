@@ -742,6 +742,33 @@ impl NodeOnFacet {
         }
     }
 
+    /// FESlidingSurface::GetContactForce of the primary and the secondary surface: the
+    /// nodal contact pressures times the current normal, over the reference area (nodal
+    /// rule)
+    pub fn surface_forces(&self, x0: &[[f64; 3]], x: &[[f64; 3]]) -> [[f64; 3]; 2] {
+        let mut out = [[0.0; 3]; 2];
+        for (k, s) in [&self.primary, &self.secondary].into_iter().enumerate() {
+            let (pts, w) = nodal_rule(&s.kind);
+            for fi in 0..s.facets.len() {
+                for (n, pt) in pts.iter().enumerate() {
+                    let ln = s.data[s.lnode[fi][n]].ln;
+                    let a = ref_area(s, fi, *pt, x0);
+                    let (_, _, gr, gs) = s.eval(fi, pt[0], pt[1], x);
+                    let c = [
+                        gr[1] * gs[2] - gr[2] * gs[1],
+                        gr[2] * gs[0] - gr[0] * gs[2],
+                        gr[0] * gs[1] - gr[1] * gs[0],
+                    ];
+                    let cn = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+                    for i in 0..3 {
+                        out[k][i] += c[i] / cn * ln * w[n] * a;
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// FEBio's frictionless node stiffness: one (node + secondary facet) matrix per
     /// facet node with a projection
     pub fn stiffness(&self, x0: &[[f64; 3]], x: &[[f64; 3]]) -> Vec<ContactMatrix> {

@@ -74,10 +74,10 @@ Status: ✅ done · 🔄 in progress · ⬜ planned
 
 | # | Item | Status |
 |---|---|---|
-| 4.1 | Core: mesh, degrees of freedom, assembly, Newton/BFGS, time stepping | 🟡 |
+| 4.1 | Core: mesh, degrees of freedom, assembly, Newton/BFGS, time stepping | ✅ |
 | 4.1a | Static solver: solids, fixed/prescribed BCs, springs, pressure loads; FEBio's BFGS, line search, convergence, auto time stepping (matches FEBio's iterations and retries) | ✅ |
 | 4.1b | Rigid bodies in the solver (fixed dofs, forces and moments; rigid–deformable coupling of solids, springs and pressure) | ✅ |
-| 4.1c | Contact in the solver (sliding-elastic, sliding2, node-on-facet; augmentation) | ⬜ |
+| 4.1c | Contact in the solver (sliding-elastic, sliding2, node-on-facet; augmentation) | ✅ |
 | 4.2 | `.feb` reader (2.5 / 4.0) | ✅ |
 | 4.3 | Elements: hex8, tet4, tet10 | ✅ |
 | 4.4 | Materials: neo-Hookean, orthotropic elastic | ✅ |
@@ -88,7 +88,7 @@ Status: ✅ done · 🔄 in progress · ⬜ planned
 | 4.8b | Node-on-facet contact (`sliding_with_gaps`, used by 49F L1–L5 hybrid) | ✅ |
 | 4.9 | Log and `.xplt` output (FEBio Studio compatible) | ⬜ |
 | 4.10 | Python bindings (PyO3, NumPy arrays) | ⬜ |
-| 4.11 | Gate: Finley models match C++ FEBio | ⬜ |
+| 4.11 | Gate: Finley models match C++ FEBio (L4–L5: 49F hex, 49F hybrid, 59F hybrid match step by step) | 🟡 |
 
 ## Phase 5 — Beyond the C++ baseline
 

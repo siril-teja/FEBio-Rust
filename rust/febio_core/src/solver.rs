@@ -23,12 +23,18 @@
 //!   stiffnesses are transformed with the rigid kinematics (`RigidStiffnessSolid`), and
 //!   rotations are updated with FEBio's Cayley-transform increments.
 //!
-//! Not yet: contact (4.1c); models with it are refused.
+//! * Contact (sliding-elastic, sliding2, node-on-facet): the interfaces are updated
+//!   (projected) with every kinematic update, add their forces to every residual and their
+//!   stiffness to every reformation; the matrix pattern grows with the contact couplings.
+//!   Augmented Lagrangian interfaces are augmented after convergence, as in FEBio's
+//!   `DoAugmentations` (the residual is recomputed and the iterations continue).
 #![allow(clippy::needless_range_loop)]
+use crate::contact::{ContactMatrix, SlidingInterface};
 use crate::element::{det3, ElementTraits, Mat3};
 use crate::loadcurve::{LoadCurve, LoadCurves};
 use crate::material::{from_model, ElasticMaterial, Point};
 use crate::model::{Model, Node};
+use crate::node_facet::NodeOnFacet;
 use crate::rigid::{Quat, RigidSystem};
 use crate::spring::Springs;
 use crate::surface::{pressure_stiffness, FacetTraits, PressureLoad};
@@ -368,6 +374,17 @@ struct Block {
     elems: Vec<(Vec<usize>, Mat3, Vec<[f64; 3]>)>,
 }
 
+/// Spine quantities of interest (see [`StaticSolver::qoi`]).
+#[derive(Clone, Debug, Default)]
+pub struct Qoi {
+    /// (rigid material id, rotation in degrees)
+    pub rom_deg: Vec<(i64, f64)>,
+    /// (nucleus material name, sum of element pressures, number of elements)
+    pub idp: Vec<(String, f64, usize)>,
+    /// (contact surface name, total contact force)
+    pub facet_force: Vec<(String, [f64; 3])>,
+}
+
 /// Result of one converged time step.
 #[derive(Clone, Debug)]
 pub struct StepInfo {
@@ -375,6 +392,7 @@ pub struct StepInfo {
     pub iterations: usize,
     pub reformations: usize,
     pub rhs_evaluations: usize,
+    pub augmentations: usize,
     pub retries: usize,
 }
 
@@ -407,6 +425,19 @@ pub struct StaticSolver<'a> {
     pub rlm: Vec<[i64; 6]>,
     /// rigid body positions and rotations at the start of the step
     rprev: Vec<([f64; 3], Quat)>,
+    /// contact interfaces
+    pub sliding: Vec<SlidingInterface>,
+    pub node_facet: Vec<NodeOnFacet>,
+    /// any augmented Lagrangian interface (FEBio's m_baugment)
+    augment: bool,
+    /// `<Module type="biphasic">`: FEBio runs FEBiphasicSolver, whose iterations add the
+    /// increments directly (no rotation composition) and whose displacement norm runs
+    /// over the nodal displacement dofs only, rigid nodes counting their body's translation
+    pub biphasic: bool,
+    /// equation lists added to the matrix pattern by contact
+    extra: Vec<Vec<i64>>,
+    /// total contact force of every sliding-interface surface at the last residual
+    surface_forces: Vec<(String, [f64; 3])>,
     /// nodal displacements (all nodes)
     pub u: Vec<[f64; 3]>,
     /// total displacement of the converged state, and the step increment (by equation)
@@ -424,6 +455,8 @@ pub struct StaticSolver<'a> {
     force_reform: bool,
     nref: usize,
     nrhs: usize,
+    naug: usize,
+    ntotref: usize,
     pub time: f64,
     pub steps: Vec<StepInfo>,
     pub log: bool,
@@ -456,10 +489,22 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 
 impl<'a> StaticSolver<'a> {
     pub fn new(m: &'a Model, nthreads: usize) -> Result<StaticSolver<'a>, String> {
-        if m.section("Contact")
-            .is_some_and(|c| c.children.iter().any(|k| k.name == "contact"))
-        {
-            return Err("contact is not supported by the solver yet (ROADMAP 4.1c)".into());
+        if let Some(sec) = m.section("Contact") {
+            for c in &sec.children {
+                let ty = c.attr("type").unwrap_or("");
+                let ok = c.name == "contact"
+                    && matches!(
+                        ty,
+                        "sliding-elastic"
+                            | "sliding-tension-compression"
+                            | "sliding2"
+                            | "sliding_with_gaps"
+                            | "sliding-node-on-facet"
+                    );
+                if !ok {
+                    return Err(format!("<{} type=\"{ty}\"> not supported", c.name));
+                }
+            }
         }
         for sec in ["Constraints", "Initial", "Step"] {
             if m.section(sec).is_some_and(|s| !s.children.is_empty()) {
@@ -607,6 +652,19 @@ impl<'a> StaticSolver<'a> {
             rlm.push(lm);
         }
         let rprev = rigid.bodies.iter().map(|b| (b.rt, b.q)).collect();
+        // contact: auto penalties and the initial projection (Activate)
+        let mut sliding = SlidingInterface::from_model(m)?;
+        let mut node_facet = NodeOnFacet::from_model(m)?;
+        for c in &mut sliding {
+            c.init_penalty(m)?;
+            c.update(&m.nodes);
+        }
+        for c in &mut node_facet {
+            c.init_penalty(m)?;
+            c.update(&m.nodes);
+        }
+        let augment =
+            sliding.iter().any(|c| c.params.laugon) || node_facet.iter().any(|c| c.params.laugon);
         let mut s = StaticSolver {
             m,
             ctrl,
@@ -620,6 +678,15 @@ impl<'a> StaticSolver<'a> {
             rigid,
             rlm,
             rprev,
+            sliding,
+            node_facet,
+            augment,
+            biphasic: m
+                .module
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case("biphasic")),
+            extra: Vec::new(),
+            surface_forces: Vec::new(),
             u: vec![[0.0; 3]; n],
             ut: vec![0.0; neq],
             ui_step: vec![0.0; neq],
@@ -633,6 +700,8 @@ impl<'a> StaticSolver<'a> {
             force_reform: true,
             nref: 0,
             nrhs: 0,
+            naug: 0,
+            ntotref: 0,
             time: 0.0,
             steps: Vec::new(),
             log: false,
@@ -680,6 +749,7 @@ impl<'a> StaticSolver<'a> {
         for lm in &self.rlm {
             out.push(lm.to_vec());
         }
+        out.extend(self.extra.iter().cloned());
         out
     }
 
@@ -728,6 +798,30 @@ impl<'a> StaticSolver<'a> {
         self.ptr = ptr;
         self.idx = idx;
         Ok(())
+    }
+
+    /// whether the pattern couples all equations of lm
+    fn has_entries(&self, lm: &[i64]) -> bool {
+        for &i in lm {
+            for &j in lm {
+                if i < 0 || j < 0 || (self.ctrl.symmetric && i < j) {
+                    continue;
+                }
+                let (row, col) = (i as usize, j as usize);
+                let (major, minor) = if self.ctrl.symmetric {
+                    (col, row)
+                } else {
+                    (row, col)
+                };
+                if self.idx[self.ptr[major]..self.ptr[major + 1]]
+                    .binary_search(&minor)
+                    .is_err()
+                {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     fn pos(&self, row: usize, col: usize) -> usize {
@@ -808,6 +902,66 @@ impl<'a> StaticSolver<'a> {
                 self.u[a] = [x[0] - x0[0], x[1] - x0[1], x[2] - x0[2]];
             }
         }
+        self.update_contact();
+    }
+
+    /// FEBio's UpdateModel for the contact interfaces: project at the current positions
+    fn update_contact(&mut self) {
+        if self.sliding.is_empty() && self.node_facet.is_empty() {
+            return;
+        }
+        let x = self.positions();
+        for c in &mut self.sliding {
+            c.update(&x);
+        }
+        for c in &mut self.node_facet {
+            c.update(&x);
+        }
+    }
+
+    /// contact forces at the current positions (releases points out of contact); also
+    /// records each contact surface's total contact force, as FEBio's LoadVector does
+    /// (the plotted "contact force" is the last residual evaluation's)
+    fn contact_forces(&mut self, x: &[[f64; 3]]) -> Vec<[f64; 3]> {
+        let mut fc = vec![[0.0; 3]; x.len()];
+        let mut surf = Vec::new();
+        let mut fi = vec![[0.0; 3]; x.len()];
+        for c in &mut self.sliding {
+            fi.iter_mut().for_each(|v| *v = [0.0; 3]);
+            c.add_forces(x, &mut fi);
+            for s in [&c.primary, &c.secondary] {
+                let mut tot = [0.0; 3];
+                for &n in &s.nodes {
+                    for i in 0..3 {
+                        tot[i] += fi[n][i];
+                    }
+                }
+                surf.push((s.name.clone(), tot));
+            }
+            for (a, v) in fc.iter_mut().zip(&fi) {
+                for i in 0..3 {
+                    a[i] += v[i];
+                }
+            }
+        }
+        for c in &self.node_facet {
+            c.add_forces(&self.m.nodes, x, &mut fc);
+        }
+        self.surface_forces = surf;
+        fc
+    }
+
+    /// FESolver::Augment: every interface (all are called); true when all converged
+    fn do_augment(&mut self, naug: usize) -> bool {
+        let x = self.positions();
+        let mut conv = true;
+        for c in &mut self.sliding {
+            conv = c.augment(naug, &x) && conv;
+        }
+        for c in &mut self.node_facet {
+            conv = c.augment(naug) && conv;
+        }
+        conv
     }
 
     /// FERigidSolverNew::UpdateRigidBodies: r_t = r_p + Ui + ui, Q = (q(ui) q(Ui)) Q_p with
@@ -835,6 +989,26 @@ impl<'a> StaticSolver<'a> {
             body.rt = [rp[0] + du[0], rp[1] + du[1], rp[2] + du[2]];
             body.q = qdu.mul(&qp).unit();
         }
+    }
+
+    /// FEBiphasicSolver::GetDisplacementData followed by a dot product: the nodal
+    /// displacement dofs of every node (rigid nodes: their body's translation equations)
+    fn disp_norm(&self, v: &[f64]) -> f64 {
+        let mut s = 0.0;
+        for (a, id) in self.id.iter().enumerate() {
+            for d in 0..3 {
+                let n = match self.rigid.node_body[a] {
+                    Some(b) => self.rlm[b][d],
+                    None if id[d] < -1 => -id[d] - 2,
+                    None => id[d],
+                };
+                if n >= 0 {
+                    let x = v[n as usize];
+                    s += x * x;
+                }
+            }
+        }
+        s
     }
 
     /// FERigidSolverNew::UpdateIncrements (emap false): Ui += ui, rotations composed with
@@ -938,6 +1112,12 @@ impl<'a> StaticSolver<'a> {
         }
         let mut fs = vec![[0.0; 3]; x.len()];
         self.springs.internal_forces(&self.m.nodes, &x, &mut fs);
+        let fc = self.contact_forces(&x);
+        for a in 0..x.len() {
+            if fc[a] != [0.0; 3] {
+                self.add_nodal_force(&mut r, a, fc[a], &x[a]);
+            }
+        }
         let mut fp = vec![[0.0; 3]; x.len()];
         for (l, _) in &self.loads {
             l.add_forces(&self.lcs, t, &self.m.nodes, &x, &mut fp)
@@ -1018,12 +1198,17 @@ impl<'a> StaticSolver<'a> {
             return;
         }
         let sym = self.ctrl.symmetric;
+        // FEBio's symmetric add keeps the entry with i <= j (stored transposed)
         let add = |vals: &mut [f64], i: i64, j: i64, v: f64| {
             if i >= 0 && j >= 0 {
-                if sym && i < j {
-                    return;
+                if sym {
+                    if i > j {
+                        return;
+                    }
+                    vals[self.pos(j as usize, i as usize)] += v;
+                } else {
+                    vals[self.pos(i as usize, j as usize)] += v;
                 }
-                vals[self.pos(i as usize, j as usize)] += v;
             }
         };
         let skew = |z: [f64; 3]| -> [[f64; 3]; 3] {
@@ -1125,6 +1310,24 @@ impl<'a> StaticSolver<'a> {
             return Err(StepError::MaxReformations);
         }
         let x = self.positions();
+        let mut cms: Vec<ContactMatrix> = Vec::new();
+        for c in &mut self.sliding {
+            cms.extend(c.stiffness(&x));
+        }
+        for c in &self.node_facet {
+            cms.extend(c.stiffness(&self.m.nodes, &x));
+        }
+        let mut grow = false;
+        for (nodes, _) in &cms {
+            let lm = self.coupled_eqs(nodes);
+            if !self.has_entries(&lm) {
+                self.extra.push(lm);
+                grow = true;
+            }
+        }
+        if grow {
+            self.build_pattern().map_err(StepError::Linear)?;
+        }
         let mut vals = vec![0.0; self.idx.len()];
         let mut fd = vec![0.0; self.neq];
         for b in &self.blocks {
@@ -1231,9 +1434,13 @@ impl<'a> StaticSolver<'a> {
                 self.assemble_nodes(&mut vals, &mut fd, f, &ke, ui, &x);
             }
         }
+        for (nodes, ke) in &cms {
+            self.assemble_nodes(&mut vals, &mut fd, nodes, ke, ui, &x);
+        }
         self.lin.factor(&vals).map_err(StepError::Linear)?;
         self.fd = fd;
         self.nref += 1;
+        self.ntotref += 1;
         self.nups = 0;
         Ok(())
     }
@@ -1376,6 +1583,7 @@ impl<'a> StaticSolver<'a> {
     fn quasin(&mut self, t: f64) -> Result<(usize, usize, usize), StepError> {
         let c = self.ctrl.clone();
         self.nref = 0;
+        self.ntotref = 0;
         self.nrhs = 0;
         self.nups = 0;
         // PrepStep: prescribed increments; rigid bodies start from their current state
@@ -1388,6 +1596,8 @@ impl<'a> StaticSolver<'a> {
                 ui[n as usize] = v - self.u[a][d];
             }
         }
+        // PrepStep's UpdateModel
+        self.update_contact();
         // QNInit
         let mut breform = c.reform_each_time_step || c.max_ups == 0;
         if self.force_reform {
@@ -1403,6 +1613,7 @@ impl<'a> StaticSolver<'a> {
         }
         let (mut norm_ri, mut norm_ei, mut norm_em) = (0.0f64, 0.0f64, 0.0f64);
         let mut niter = 0;
+        let mut naug = 0;
         loop {
             let mut conv = true;
             let uv = self.bfgs_solve(&r0)?;
@@ -1413,11 +1624,24 @@ impl<'a> StaticSolver<'a> {
                 norm_em = norm_ei;
             }
             let us: Vec<f64> = uv.iter().map(|v| v * s).collect();
-            self.update_increments(&us);
             let norm_r1 = dot(&r1, &r1);
-            let normu = dot(&us, &us);
-            let norm_u = dot(&self.ui_step, &self.ui_step);
-            let norm_e1 = dot(&us, &r1).abs();
+            let (normu, norm_u, norm_e1) = if self.biphasic {
+                for i in 0..self.neq {
+                    self.ui_step[i] += us[i];
+                }
+                (
+                    self.disp_norm(&uv) * (s * s),
+                    self.disp_norm(&self.ui_step),
+                    s * dot(&uv, &r1).abs(),
+                )
+            } else {
+                self.update_increments(&us);
+                (
+                    dot(&us, &us),
+                    dot(&self.ui_step, &self.ui_step),
+                    dot(&us, &r1).abs(),
+                )
+            };
             if norm_r1.is_nan() || normu.is_nan() {
                 return Err(StepError::NaN);
             }
@@ -1448,10 +1672,24 @@ impl<'a> StaticSolver<'a> {
                     niter + 1
                 );
             }
-            niter += 1;
             if conv {
-                break;
+                if self.augment {
+                    // FENewtonSolver::DoAugmentations
+                    conv = self.do_augment(naug);
+                    naug += 1;
+                    self.nref = 0;
+                    if !conv {
+                        self.update_contact();
+                        r0 = self.residual(t)?;
+                    }
+                }
+                niter += 1;
+                if conv {
+                    break;
+                }
+                continue;
             }
+            niter += 1;
             let mut reform = false;
             if s < c.lsmin {
                 reform = true;
@@ -1475,7 +1713,80 @@ impl<'a> StaticSolver<'a> {
             self.ut[i] += self.ui_step[i];
         }
         self.ui_step = vec![0.0; self.neq];
-        Ok((niter, self.nref, self.nrhs))
+        self.naug = naug;
+        Ok((niter, self.ntotref, self.nrhs))
+    }
+
+    /// Spine quantities of interest at the current state, as rust/bench/qoi.py defines
+    /// them: rotation of every rigid body (degrees, by material id), mean hydrostatic
+    /// pressure -tr(sigma)/3 of the elements of every material whose name contains
+    /// "nucleus" (element stress = mean over its integration points), and the magnitude
+    /// of the total contact force on every contact surface.
+    pub fn qoi(&mut self) -> Qoi {
+        let mut q = Qoi::default();
+        for b in &self.rigid.bodies {
+            let v = (b.q.x * b.q.x + b.q.y * b.q.y + b.q.z * b.q.z).sqrt();
+            let id = self.m.materials[b.material].id.unwrap_or(-1);
+            q.rom_deg.push((id, 2.0 * v.atan2(b.q.w).to_degrees()));
+        }
+        let x = self.positions();
+        for blk in self.m.blocks.iter().filter(|b| b.kind.is_solid()) {
+            let Some(mk) = blk
+                .material
+                .as_deref()
+                .and_then(|s| self.m.material_index(s))
+            else {
+                continue;
+            };
+            let name = self.m.materials[mk].name.clone().unwrap_or_default();
+            if !name.to_lowercase().contains("nucleus") || self.m.materials[mk].kind == "rigid body"
+            {
+                continue;
+            }
+            let mat = from_model(&self.m.materials[mk]).expect("material");
+            let tr = ElementTraits::new(&blk.kind);
+            let (mut sum, mut n) = (0.0, 0usize);
+            for e in 0..blk.len() {
+                let conn = blk.element(e);
+                let x0: Vec<[f64; 3]> = conn.iter().map(|&a| self.m.nodes[a]).collect();
+                let xt: Vec<[f64; 3]> = conn.iter().map(|&a| x[a]).collect();
+                let qcs = mat.local_cs(&x0);
+                let mut s = [[0.0; 3]; 3];
+                let ng = tr.gauss_points();
+                for g in 0..ng {
+                    let mut r0 = [0.0; 3];
+                    for (a, h) in tr.h[g].iter().enumerate() {
+                        for k in 0..3 {
+                            r0[k] += h * x0[a][k];
+                        }
+                    }
+                    let f = tr.deformation_gradient(&x0, &xt, g);
+                    let sg = mat.stress(&f, &Point { q: qcs, r0 });
+                    for i in 0..3 {
+                        for j in 0..3 {
+                            s[i][j] += sg[i][j] / ng as f64;
+                        }
+                    }
+                }
+                sum += -(s[0][0] + s[1][1] + s[2][2]) / 3.0;
+                n += 1;
+            }
+            let ent = q.idp.iter_mut().find(|(k, _, _)| *k == name);
+            match ent {
+                Some(e) => {
+                    e.1 += sum;
+                    e.2 += n;
+                }
+                None => q.idp.push((name, sum, n)),
+            }
+        }
+        q.facet_force.extend(self.surface_forces.iter().cloned());
+        for c in &self.node_facet {
+            let f = c.surface_forces(&self.m.nodes, &x);
+            q.facet_force.push((c.primary.name.clone(), f[0]));
+            q.facet_force.push((c.secondary.name.clone(), f[1]));
+        }
+        q
     }
 
     /// FEAnalysis::Solve: all time steps; Err when a step fails for good
@@ -1510,6 +1821,8 @@ impl<'a> StaticSolver<'a> {
                 self.ut.clone(),
                 self.time,
                 self.rigid.bodies.clone(),
+                self.sliding.clone(),
+                self.node_facet.clone(),
             );
             let new_time = self.time + dt;
             self.time = if new_time > tend { tend } else { new_time };
@@ -1521,6 +1834,7 @@ impl<'a> StaticSolver<'a> {
                         iterations: niter,
                         reformations: nref,
                         rhs_evaluations: nrhs,
+                        augmentations: self.naug,
                         retries,
                     });
                     if self.log {
@@ -1542,7 +1856,14 @@ impl<'a> StaticSolver<'a> {
                     }
                     match ts.as_mut() {
                         Some(st) if st.retries < st.p.max_retries => {
-                            (self.u, self.ut, self.time, self.rigid.bodies) = saved;
+                            (
+                                self.u,
+                                self.ut,
+                                self.time,
+                                self.rigid.bodies,
+                                self.sliding,
+                                self.node_facet,
+                            ) = saved;
                             dt = st.retry(dt);
                             retries += 1;
                             self.force_reform = true;

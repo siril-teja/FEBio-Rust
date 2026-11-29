@@ -301,7 +301,10 @@ fn sliding2_projection_release_and_stiffness() {
             );
         }
     }
-    // symmetric option: the symmetric part of the higher-order terms
+    // symmetric option (FEBio's): the symmetric part of the primary-normal (b) term; the
+    // projection (c) term, which only has secondary-node rows, is mirrored block-wise
+    // without transposing the 3x3 blocks, so the full matrix is not symmetric. On the
+    // primary-primary block only the b-term acts: there ks = k0 + sym(k - k0).
     c.params.symmetric_stiffness = true;
     let (ks, _) = stiffness_and_fd(&c, &x);
     // knmult = 0: only the eps (nu x nu) term, which is symmetric
@@ -309,9 +312,13 @@ fn sliding2_projection_release_and_stiffness() {
     let (k0, _) = stiffness_and_fd(&c, &x);
     for i in 0..24 {
         for j in 0..24 {
+            assert!((k0[i][j] - k0[j][i]).abs() < 1e-12);
+        }
+    }
+    for i in 0..12 {
+        for j in 0..12 {
             let sym = k0[i][j] + 0.5 * ((k[i][j] - k0[i][j]) + (k[j][i] - k0[j][i]));
             assert!((ks[i][j] - sym).abs() < 1e-12);
-            assert!((k0[i][j] - k0[j][i]).abs() < 1e-12);
         }
     }
 }

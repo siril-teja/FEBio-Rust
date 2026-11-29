@@ -35,10 +35,41 @@ fn main() {
             st.time, st.iterations, st.reformations, st.rhs_evaluations, st.retries
         );
     }
+    let elapsed = t0.elapsed().as_secs_f64();
+    for b in &s.rigid.bodies {
+        let q = b.q;
+        println!(
+            "rigid {} q {:.12e} {:.12e} {:.12e} {:.12e} r {:.12e} {:.12e} {:.12e}",
+            m.materials[b.material].id.unwrap_or(-1),
+            q.x,
+            q.y,
+            q.z,
+            q.w,
+            b.rt[0],
+            b.rt[1],
+            b.rt[2]
+        );
+    }
+    let q = s.qoi();
+    for (id, r) in &q.rom_deg {
+        println!("qoi rom {id} {r:.15e}");
+    }
+    for (name, sum, n) in &q.idp {
+        println!("qoi idp {name} {:.15e}", sum / *n as f64);
+    }
+    for (name, f) in &q.facet_force {
+        println!(
+            "qoi facet {name} {:.15e}",
+            (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt()
+        );
+    }
+    let it: usize = s.steps.iter().map(|x| x.iterations).sum();
+    let rf: usize = s.steps.iter().map(|x| x.reformations).sum();
+    let au: usize = s.steps.iter().map(|x| x.augmentations).sum();
     println!(
-        "equations {} time {:.3}s",
+        "equations {} steps {} iterations {it} reformations {rf} augmentations {au} time {elapsed:.3}s",
         s.neq,
-        t0.elapsed().as_secs_f64()
+        s.steps.len()
     );
     if let Some(out) = pos.get(1) {
         let mut f = std::io::BufWriter::new(std::fs::File::create(out).unwrap());
