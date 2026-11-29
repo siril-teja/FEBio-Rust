@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the Rust static solver (ROADMAP 4.1a, 4.1b) against C++ FEBio.
+"""Check the Rust static solver (ROADMAP 4.1a-c) against C++ FEBio.
 
 Models (febio_spec 4.0): a neo-Hookean block, fixed at its base, with its top face
 prescribed (compression and shear), a follower pressure on one side face and discrete
@@ -10,6 +10,8 @@ and retries of every step, and the final nodal displacements (relative to the la
 
 Rigid-body cases (4.1b): the bottom and top element layers are rigid bodies, the base
 fixed, the cap loaded with forces and moments (springs and pressure act on its nodes).
+Contact cases (4.1c): ccheck.py's two-block models (sliding-elastic, sliding2,
+node-on-facet; hex8 and tet10; penalty and augmented Lagrangian).
 
 usage: scheck.py --febio PATH/febio4 --workdir DIR [--n 4] [--threads 1]
 """
@@ -210,12 +212,24 @@ def main():
         ("hex8_rigid", dict(elem="hex8", rigid=True, auto=True)),
         ("tet10_rigid", dict(elem="tet10", rigid=True, sym=False)),
     ]
+    # contact (4.1c): ccheck.py's two blocks pushed together and slid, FEBio's penalty and
+    # augmented Lagrangian enforcement
+    import ccheck
+    contact = []
+    for kind, elem, aug in (("sliding-elastic", "hex8", False), ("sliding-elastic", "tet10", True),
+                            ("sliding2", "hex8", True), ("sliding2", "tet10", False),
+                            ("sliding-node-on-facet", "hex8", False), ("sliding-node-on-facet", "hex8", True)):
+        text, _ = ccheck.blocks_model(4, "", contact=kind, elem=elem, steps=5)
+        if aug:
+            text = text.replace("<laugon>PENALTY</laugon>", "<laugon>AUGLAG</laugon>")
+        contact.append((f"{kind}_{elem}{'_aug' if aug else ''}", text))
+    cases = [(name, model(a.n, **kw)) for name, kw in cases] + contact
     ok = True
-    for name, kw in cases:
+    for name, text in cases:
         d = os.path.join(a.workdir, name)
         os.makedirs(d, exist_ok=True)
         path = os.path.join(d, name + ".feb")
-        open(path, "w").write(model(a.n, **kw))
+        open(path, "w").write(text)
         fsteps, fu, ffail = febio_run(febio, path, a.threads)
         out = os.path.join(d, "rust_u.txt")
         r = subprocess.run([exe, path, out, "--threads", str(a.threads)], capture_output=True, text=True)
@@ -229,8 +243,8 @@ def main():
             continue
         rsteps = [[float(l.split()[1]), int(l.split()[2]), int(l.split()[5])] for l in r.stdout.splitlines() if l.startswith("step")]
         ru = {int(l.split()[0]): [float(x) for x in l.split()[1:]] for l in open(out)}
-        umax = max(abs(x) for v in fu.values() for x in v)
-        du = max(abs(x - y) for k, v in fu.items() for x, y in zip(v, ru[k])) / umax
+        umax = max(abs(x) for v in fu.values() for x in v[:3])
+        du = max(abs(x - y) for k, v in fu.items() for x, y in zip(v[:3], ru[k])) / umax
         same_t = len(fsteps) == len(rsteps) and all(abs(p[0] - q[0]) <= 1e-5 * max(abs(q[0]), 1e-3) for p, q in zip(fsteps, rsteps))
         same_i = [p[1:] for p in fsteps] == [q[1:] for q in rsteps]
         print(f"{name}: steps febio {len(fsteps)} rust {len(rsteps)}; times {'=' if same_t else '!='}; "
