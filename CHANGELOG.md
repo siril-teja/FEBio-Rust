@@ -12,6 +12,17 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [1.14.0] - 2026-11-29
+
+### Added
+- **Rust static solver: rigid bodies** (ROADMAP 4.1b), ported from FEBio's rigid solver (FERigidSolver):
+  - **Equations:** six per body, after the nodal ones; fixed dofs get none. Rigid nodes have no equations of their own.
+  - **Residual:** forces at rigid nodes (solids, springs, pressure) reduce to the body's force and moment about its current center of mass. Rigid forces and moments (load type LOAD) load the body directly.
+  - **Stiffness:** element, spring and pressure stiffnesses at rigid nodes are transformed with the rigid kinematics, as in FEBio's `RigidStiffnessSolid`; prescribed deformable columns go to the right-hand side.
+  - **Kinematics:** FEBio's Cayley-transform rotation increments, composed into the step increment (which enters the displacement norm) and applied to the rotation at the start of the step. Rigid nodes follow x = r + Q (X − r0). A failed step restores the bodies.
+  - Rigid materials no longer form deformable domains; 2.5 `<rigid_body>` and 4.0 `<Rigid>` input is read by `RigidSystem`. Prescribed rigid dofs are not supported yet.
+- **`scheck.py`:** two rigid cases (hex8 with automatic steps; tet10, non-symmetric): a fixed rigid base and a rigid cap loaded with forces and moments about all three axes, with springs and a follower pressure acting on rigid nodes. Same step times and iterations as FEBio; displacements agree to 3.4e-12.
+
 ## [1.13.0] - 2026-11-29
 
 ### Added

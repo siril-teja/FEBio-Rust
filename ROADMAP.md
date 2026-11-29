@@ -76,7 +76,7 @@ Status: ✅ done · 🔄 in progress · ⬜ planned
 |---|---|---|
 | 4.1 | Core: mesh, degrees of freedom, assembly, Newton/BFGS, time stepping | 🟡 |
 | 4.1a | Static solver: solids, fixed/prescribed BCs, springs, pressure loads; FEBio's BFGS, line search, convergence, auto time stepping (matches FEBio's iterations and retries) | ✅ |
-| 4.1b | Rigid bodies in the solver | ⬜ |
+| 4.1b | Rigid bodies in the solver (fixed dofs, forces and moments; rigid–deformable coupling of solids, springs and pressure) | ✅ |
 | 4.1c | Contact in the solver (sliding-elastic, sliding2, node-on-facet; augmentation) | ⬜ |
 | 4.2 | `.feb` reader (2.5 / 4.0) | ✅ |
 | 4.3 | Elements: hex8, tet4, tet10 | ✅ |

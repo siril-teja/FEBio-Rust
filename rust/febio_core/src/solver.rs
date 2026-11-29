@@ -17,12 +17,19 @@
 //!   pressure loads (FEPressureLoad), assembled into a symmetric (lower CSC) or general
 //!   (CSR) sparse matrix, factorized by the Rust sparse direct solver (febio_rs_solver).
 //!
-//! Not yet: rigid bodies (4.1b) and contact (4.1c); models with them are refused.
+//! * Rigid bodies (FEBioMech/FERigidSolver.cpp): six equations per body after the nodal
+//!   ones (fixed dofs have none); rigid nodes have no equations of their own. Forces at
+//!   rigid nodes reduce to the body's force and moment about its center of mass, element
+//!   stiffnesses are transformed with the rigid kinematics (`RigidStiffnessSolid`), and
+//!   rotations are updated with FEBio's Cayley-transform increments.
+//!
+//! Not yet: contact (4.1c); models with it are refused.
 #![allow(clippy::needless_range_loop)]
 use crate::element::{det3, ElementTraits, Mat3};
 use crate::loadcurve::{LoadCurve, LoadCurves};
 use crate::material::{from_model, ElasticMaterial, Point};
 use crate::model::{Model, Node};
+use crate::rigid::{Quat, RigidSystem};
 use crate::spring::Springs;
 use crate::surface::{pressure_stiffness, FacetTraits, PressureLoad};
 use febio_rs_solver::Solver as LinSolver;
@@ -341,6 +348,8 @@ fn read_bcs(m: &Model) -> Result<Vec<Bc>, String> {
                     rval: Vec::new(),
                 });
             }
+            // 2.5 rigid body constraints and loads: read by RigidSystem
+            ("rigid_body", _) => {}
             (n, t) => {
                 return Err(format!(
                     "boundary condition <{n} type=\"{t}\"> not supported"
@@ -389,9 +398,15 @@ pub struct StaticSolver<'a> {
     springs: Springs,
     loads: Vec<(PressureLoad, Vec<FacetTraits>)>,
     bcs: Vec<Bc>,
-    /// equation of each node dof: >= 0 free, -1 none, <= -2 prescribed (-eq - 2)
+    /// equation of each node dof: >= 0 free, -1 none (or rigid node), <= -2 prescribed
+    /// (-eq - 2)
     pub id: Vec<[i64; 3]>,
     pub neq: usize,
+    /// rigid bodies and their equations (x, y, z, Rx, Ry, Rz; -1 fixed)
+    pub rigid: RigidSystem,
+    pub rlm: Vec<[i64; 6]>,
+    /// rigid body positions and rotations at the start of the step
+    rprev: Vec<([f64; 3], Quat)>,
     /// nodal displacements (all nodes)
     pub u: Vec<[f64; 3]>,
     /// total displacement of the converged state, and the step increment (by equation)
@@ -414,27 +429,46 @@ pub struct StaticSolver<'a> {
     pub log: bool,
 }
 
+/// quaternion of a Cayley rotation vector v: angle 2 atan(|v| / 2) about v
+fn cayley(v: [f64; 3]) -> Quat {
+    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    Quat::from_angle_axis(2.0 * (n / 2.0).atan(), v)
+}
+
+/// Cayley rotation vector of q: axis * 2 tan(angle / 2), with FEBio's quatd::GetVector and
+/// GetAngle
+fn cayley_vector(q: &Quat) -> [f64; 3] {
+    let mut r = [q.x, q.y, q.z];
+    let sha = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
+    if sha != 0.0 {
+        for c in r.iter_mut() {
+            *c /= sha;
+        }
+    }
+    let angle = sha.atan2(q.w) * 2.0;
+    let s = 2.0 * (angle / 2.0).tan();
+    [r[0] * s, r[1] * s, r[2] * s]
+}
+
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
 impl<'a> StaticSolver<'a> {
     pub fn new(m: &'a Model, nthreads: usize) -> Result<StaticSolver<'a>, String> {
-        if m.materials.iter().any(|x| x.kind == "rigid body") {
-            return Err("rigid bodies are not supported by the solver yet (ROADMAP 4.1b)".into());
-        }
         if m.section("Contact")
             .is_some_and(|c| c.children.iter().any(|k| k.name == "contact"))
         {
             return Err("contact is not supported by the solver yet (ROADMAP 4.1c)".into());
         }
-        for sec in ["Rigid", "Constraints", "Initial", "Step"] {
+        for sec in ["Constraints", "Initial", "Step"] {
             if m.section(sec).is_some_and(|s| !s.children.is_empty()) {
                 return Err(format!("<{sec}> is not supported by the solver yet"));
             }
         }
         let ctrl = Control::from_model(m)?;
         let lcs = LoadCurves::from_model(m)?;
+        let rigid = RigidSystem::from_model(m)?;
         let mut blocks = Vec::new();
         for b in m.blocks.iter().filter(|b| b.kind.is_solid()) {
             let key = b
@@ -444,6 +478,9 @@ impl<'a> StaticSolver<'a> {
             let mk = m
                 .material_index(key)
                 .ok_or_else(|| format!("unknown material {key}"))?;
+            if m.materials[mk].kind == "rigid body" {
+                continue;
+            }
             let mat = from_model(&m.materials[mk])?;
             let tr = ElementTraits::new(&b.kind);
             let elems = (0..b.len())
@@ -489,7 +526,8 @@ impl<'a> StaticSolver<'a> {
             }
         }
         let mut bcs = read_bcs(m)?;
-        // active dofs: nodes of solid elements and springs (FEBio's domain activation)
+        // active dofs: nodes of solid elements and springs (FEBio's domain activation),
+        // except rigid nodes
         let n = m.node_count();
         let mut active = vec![false; n];
         for b in &blocks {
@@ -502,6 +540,17 @@ impl<'a> StaticSolver<'a> {
         for &(a, b, _) in &springs.springs {
             active[a] = true;
             active[b] = true;
+        }
+        for (a, nb) in rigid.node_body.iter().enumerate() {
+            if nb.is_some() {
+                active[a] = false;
+            }
+        }
+        // prescribed BCs do not act on rigid nodes
+        for b in &mut bcs {
+            if let Bc::Prescribed { nodes, .. } = b {
+                nodes.retain(|&a| rigid.node_body[a].is_none());
+            }
         }
         // 0 open, 1 fixed, 2 prescribed
         let mut bc = vec![[0u8; 3]; n];
@@ -544,6 +593,20 @@ impl<'a> StaticSolver<'a> {
                 }
             }
         }
+        // rigid body equations (FERigidSolver::InitEquations); prescribed rigid dofs are
+        // not supported (RigidSystem refuses them)
+        let mut rlm = Vec::new();
+        for b in &rigid.bodies {
+            let mut lm = [-1i64; 6];
+            for j in 0..6 {
+                if !b.fixed[j] {
+                    lm[j] = neq as i64;
+                    neq += 1;
+                }
+            }
+            rlm.push(lm);
+        }
+        let rprev = rigid.bodies.iter().map(|b| (b.rt, b.q)).collect();
         let mut s = StaticSolver {
             m,
             ctrl,
@@ -554,6 +617,9 @@ impl<'a> StaticSolver<'a> {
             bcs,
             id,
             neq,
+            rigid,
+            rlm,
+            rprev,
             u: vec![[0.0; 3]; n],
             ut: vec![0.0; neq],
             ui_step: vec![0.0; neq],
@@ -580,22 +646,39 @@ impl<'a> StaticSolver<'a> {
         nodes.iter().flat_map(|&a| self.id[a]).collect()
     }
 
+    /// equations a node list couples: nodal equations, and the six of the body of a
+    /// rigid node
+    fn coupled_eqs(&self, nodes: &[usize]) -> Vec<i64> {
+        let mut out = Vec::new();
+        for &a in nodes {
+            match self.rigid.node_body[a] {
+                Some(b) => out.extend_from_slice(&self.rlm[b]),
+                None => out.extend_from_slice(&self.id[a]),
+            }
+        }
+        out
+    }
+
     fn element_eq_lists(&self) -> Vec<Vec<i64>> {
         let mut out = Vec::new();
         for b in &self.blocks {
             for (conn, _, _) in &b.elems {
-                out.push(self.eqs(conn));
+                out.push(self.coupled_eqs(conn));
             }
         }
         for &(a, b, _) in &self.springs.springs {
-            out.push(self.eqs(&[a, b]));
+            out.push(self.coupled_eqs(&[a, b]));
         }
         for (l, _) in &self.loads {
             if !l.linear {
                 for (_, f) in &l.facets {
-                    out.push(self.eqs(f));
+                    out.push(self.coupled_eqs(f));
                 }
             }
+        }
+        // FERigidSystem::BuildMatrixProfile
+        for lm in &self.rlm {
+            out.push(lm.to_vec());
         }
         out
     }
@@ -705,6 +788,7 @@ impl<'a> StaticSolver<'a> {
     /// FESolidSolver2::UpdateKinematics: nodal dofs from U = ut + ui_step + ui, prescribed
     /// dofs set to their values at time t
     fn update_kinematics(&mut self, ui: &[f64], t: f64) {
+        self.update_rigid_bodies(ui);
         for a in 0..self.id.len() {
             for d in 0..3 {
                 let n = self.id[a][d];
@@ -717,6 +801,105 @@ impl<'a> StaticSolver<'a> {
         for (a, d, v) in self.prescribed(t) {
             self.u[a][d] = v;
         }
+        for (a, nb) in self.rigid.node_body.iter().enumerate() {
+            if let Some(b) = nb {
+                let x0 = self.m.nodes[a];
+                let x = self.rigid.bodies[*b].position(&x0);
+                self.u[a] = [x[0] - x0[0], x[1] - x0[1], x[2] - x0[2]];
+            }
+        }
+    }
+
+    /// FERigidSolverNew::UpdateRigidBodies: r_t = r_p + Ui + ui, Q = (q(ui) q(Ui)) Q_p with
+    /// Cayley-transform rotation increments
+    fn update_rigid_bodies(&mut self, ui: &[f64]) {
+        for (b, lm) in self.rlm.iter().enumerate() {
+            let (rp, qp) = self.rprev[b];
+            let mut du = [0.0; 3];
+            for j in 0..3 {
+                if lm[j] >= 0 {
+                    let n = lm[j] as usize;
+                    du[j] = self.ui_step[n] + ui[n];
+                }
+            }
+            let (mut v_ui, mut v_i) = ([0.0; 3], [0.0; 3]);
+            for j in 0..3 {
+                if lm[3 + j] >= 0 {
+                    let n = lm[3 + j] as usize;
+                    v_ui[j] = self.ui_step[n];
+                    v_i[j] = ui[n];
+                }
+            }
+            let qdu = cayley(v_i).mul(&cayley(v_ui)).unit();
+            let body = &mut self.rigid.bodies[b];
+            body.rt = [rp[0] + du[0], rp[1] + du[1], rp[2] + du[2]];
+            body.q = qdu.mul(&qp).unit();
+        }
+    }
+
+    /// FERigidSolverNew::UpdateIncrements (emap false): Ui += ui, rotations composed with
+    /// Cayley transforms
+    fn update_increments(&mut self, ui: &[f64]) {
+        let mut rot = vec![false; self.neq];
+        for lm in &self.rlm {
+            let (mut v_ui, mut v_i) = ([0.0; 3], [0.0; 3]);
+            for j in 0..3 {
+                if lm[3 + j] >= 0 {
+                    let n = lm[3 + j] as usize;
+                    v_ui[j] = self.ui_step[n];
+                    v_i[j] = ui[n];
+                    rot[n] = true;
+                }
+            }
+            if lm[3..].iter().all(|&n| n < 0) {
+                continue;
+            }
+            let q = cayley(v_i).mul(&cayley(v_ui)).unit();
+            let v = cayley_vector(&q);
+            for j in 0..3 {
+                if lm[3 + j] >= 0 {
+                    self.ui_step[lm[3 + j] as usize] = v[j];
+                }
+            }
+        }
+        for i in 0..self.neq {
+            if !rot[i] {
+                self.ui_step[i] += ui[i];
+            }
+        }
+    }
+
+    /// add a nodal force to the residual (FEResidualVector::Assemble): rigid nodes load
+    /// their body with the force and its moment about the current center of mass
+    fn add_nodal_force(&self, r: &mut [f64], a: usize, f: [f64; 3], x: &[f64; 3]) {
+        match self.rigid.node_body[a] {
+            None => {
+                for i in 0..3 {
+                    let n = self.id[a][i];
+                    if n >= 0 {
+                        r[n as usize] += f[i];
+                    }
+                }
+            }
+            Some(b) => {
+                let rt = self.rigid.bodies[b].rt;
+                let arm = [x[0] - rt[0], x[1] - rt[1], x[2] - rt[2]];
+                let m = [
+                    arm[1] * f[2] - arm[2] * f[1],
+                    arm[2] * f[0] - arm[0] * f[2],
+                    arm[0] * f[1] - arm[1] * f[0],
+                ];
+                let lm = &self.rlm[b];
+                for i in 0..3 {
+                    if lm[i] >= 0 {
+                        r[lm[i] as usize] += f[i];
+                    }
+                    if lm[3 + i] >= 0 {
+                        r[lm[3 + i] as usize] += m[i];
+                    }
+                }
+            }
+        }
     }
 
     /// residual R = f_ext - f_int at the current state (free equations), checking for
@@ -725,11 +908,6 @@ impl<'a> StaticSolver<'a> {
         self.nrhs += 1;
         let x = self.positions();
         let mut r = vec![0.0; self.neq];
-        let add = |r: &mut Vec<f64>, eq: i64, v: f64| {
-            if eq >= 0 {
-                r[eq as usize] += v;
-            }
-        };
         for b in &self.blocks {
             let ng = b.tr.gauss_points();
             for (conn, q, r0) in &b.elems {
@@ -754,9 +932,7 @@ impl<'a> StaticSolver<'a> {
                     }
                 }
                 for (a, &na) in conn.iter().enumerate() {
-                    for i in 0..3 {
-                        add(&mut r, self.id[na][i], -fe[a][i]);
-                    }
+                    self.add_nodal_force(&mut r, na, [-fe[a][0], -fe[a][1], -fe[a][2]], &x[na]);
                 }
             }
         }
@@ -768,8 +944,22 @@ impl<'a> StaticSolver<'a> {
                 .map_err(StepError::Linear)?;
         }
         for a in 0..x.len() {
-            for i in 0..3 {
-                add(&mut r, self.id[a][i], fp[a][i] - fs[a][i]);
+            let f = [
+                fp[a][0] - fs[a][0],
+                fp[a][1] - fs[a][1],
+                fp[a][2] - fs[a][2],
+            ];
+            if f != [0.0; 3] {
+                self.add_nodal_force(&mut r, a, f, &x[a]);
+            }
+        }
+        // rigid body forces and moments (FERigidBodyForce/Moment, load type LOAD)
+        for (b, body) in self.rigid.bodies.iter().enumerate() {
+            let fa = body.applied(&self.lcs, t).map_err(StepError::Linear)?;
+            for j in 0..6 {
+                if self.rlm[b][j] >= 0 {
+                    r[self.rlm[b][j] as usize] += fa[j];
+                }
             }
         }
         if r.iter().any(|v| v.is_nan()) {
@@ -806,6 +996,124 @@ impl<'a> StaticSolver<'a> {
                     }
                 }
                 vals[self.pos(jj as usize, jj as usize)] = 1.0;
+            }
+        }
+    }
+
+    /// assemble the stiffness ke of an element with nodes `nodes` (FESolidLinearSystem::
+    /// Assemble): deformable dofs directly, rigid nodes through their body
+    /// (FERigidSolver::RigidStiffnessSolid)
+    fn assemble_nodes(
+        &self,
+        vals: &mut [f64],
+        fd: &mut [f64],
+        nodes: &[usize],
+        ke: &[Vec<f64>],
+        ui: &[f64],
+        x: &[[f64; 3]],
+    ) {
+        let lm = self.eqs(nodes);
+        self.assemble(vals, fd, &lm, ke, ui);
+        if nodes.iter().all(|&a| self.rigid.node_body[a].is_none()) {
+            return;
+        }
+        let sym = self.ctrl.symmetric;
+        let add = |vals: &mut [f64], i: i64, j: i64, v: f64| {
+            if i >= 0 && j >= 0 {
+                if sym && i < j {
+                    return;
+                }
+                vals[self.pos(i as usize, j as usize)] += v;
+            }
+        };
+        let skew = |z: [f64; 3]| -> [[f64; 3]; 3] {
+            [[0.0, -z[2], z[1]], [z[2], 0.0, -z[0]], [-z[1], z[0], 0.0]]
+        };
+        let mm = |a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]| -> [[f64; 3]; 3] {
+            let mut c = [[0.0; 3]; 3];
+            for i in 0..3 {
+                for j in 0..3 {
+                    for k in 0..3 {
+                        c[i][j] += a[i][k] * b[k][j];
+                    }
+                }
+            }
+            c
+        };
+        let n = nodes.len();
+        let arm = |a: usize, b: usize| -> [f64; 3] {
+            let rt = self.rigid.bodies[b].rt;
+            [x[a][0] - rt[0], x[a][1] - rt[1], x[a][2] - rt[2]]
+        };
+        for j in 0..n {
+            let bj = self.rigid.node_body[nodes[j]];
+            for i in 0..n {
+                let bi = self.rigid.node_body[nodes[i]];
+                if bi.is_none() && bj.is_none() {
+                    continue;
+                }
+                let mut k = [[0.0; 3]; 3];
+                for r in 0..3 {
+                    for c in 0..3 {
+                        k[r][c] = ke[3 * i + r][3 * j + c];
+                    }
+                }
+                match (bi, bj) {
+                    (Some(bi), Some(bj)) => {
+                        let zj = skew(arm(nodes[j], bj));
+                        let zi = skew(arm(nodes[i], bi));
+                        let krq = mm(&k, &zj);
+                        let kqr = mm(&zi, &k);
+                        let kqq = mm(&kqr, &zj);
+                        let (lmi, lmj) = (self.rlm[bi], self.rlm[bj]);
+                        for r in 0..3 {
+                            for c in 0..3 {
+                                add(vals, lmi[r], lmj[c], k[r][c]);
+                                add(vals, lmi[r], lmj[3 + c], -krq[r][c]);
+                                add(vals, lmi[3 + r], lmj[c], kqr[r][c]);
+                                add(vals, lmi[3 + r], lmj[3 + c], -kqq[r][c]);
+                            }
+                        }
+                    }
+                    (None, Some(bj)) => {
+                        // deformable row, rigid column: K and K (-Zj)
+                        let zj = skew(arm(nodes[j], bj));
+                        let krq = mm(&k, &zj);
+                        let lmj = self.rlm[bj];
+                        for r in 0..3 {
+                            let ii = lm[3 * i + r];
+                            for c in 0..3 {
+                                add(vals, ii, lmj[c], k[r][c]);
+                                add(vals, ii, lmj[3 + c], -krq[r][c]);
+                            }
+                        }
+                    }
+                    (Some(bi), None) => {
+                        // rigid row, deformable column: K and Zi K; prescribed columns
+                        // go to the right-hand side
+                        let zi = skew(arm(nodes[i], bi));
+                        let kqr = mm(&zi, &k);
+                        let lmi = self.rlm[bi];
+                        for c in 0..3 {
+                            let jj = lm[3 * j + c];
+                            for r in 0..3 {
+                                if jj >= 0 {
+                                    add(vals, lmi[r], jj, k[r][c]);
+                                    add(vals, lmi[3 + r], jj, kqr[r][c]);
+                                } else if jj < -1 {
+                                    let u = ui[(-jj - 2) as usize];
+                                    if lmi[r] >= 0 {
+                                        fd[lmi[r] as usize] -= k[r][c] * u;
+                                    }
+                                    if lmi[3 + r] >= 0 {
+                                        fd[lmi[3 + r] as usize] -= kqr[r][c] * u;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    (None, None) => {}
+                }
             }
         }
     }
@@ -877,8 +1185,7 @@ impl<'a> StaticSolver<'a> {
                         }
                     }
                 }
-                let lm = self.eqs(conn);
-                self.assemble(&mut vals, &mut fd, &lm, &ke, ui);
+                self.assemble_nodes(&mut vals, &mut fd, conn, &ke, ui, &x);
             }
         }
         // springs: [A -A; -A A]
@@ -899,8 +1206,7 @@ impl<'a> StaticSolver<'a> {
                     ke[3 + i][3 + j] = am[i][j];
                 }
             }
-            let lm = self.eqs(&[a, b]);
-            self.assemble(&mut vals, &mut fd, &lm, &ke, ui);
+            self.assemble_nodes(&mut vals, &mut fd, &[a, b], &ke, ui, &x);
         }
         // pressure loads
         for (l, trs) in &self.loads {
@@ -922,8 +1228,7 @@ impl<'a> StaticSolver<'a> {
                         }
                     }
                 }
-                let lm = self.eqs(f);
-                self.assemble(&mut vals, &mut fd, &lm, &ke, ui);
+                self.assemble_nodes(&mut vals, &mut fd, f, &ke, ui, &x);
             }
         }
         self.lin.factor(&vals).map_err(StepError::Linear)?;
@@ -1073,8 +1378,9 @@ impl<'a> StaticSolver<'a> {
         self.nref = 0;
         self.nrhs = 0;
         self.nups = 0;
-        // PrepStep: prescribed increments
+        // PrepStep: prescribed increments; rigid bodies start from their current state
         self.ui_step = vec![0.0; self.neq];
+        self.rprev = self.rigid.bodies.iter().map(|b| (b.rt, b.q)).collect();
         let mut ui = vec![0.0; self.neq];
         for (a, d, v) in self.prescribed(t) {
             let n = -self.id[a][d] - 2;
@@ -1107,9 +1413,7 @@ impl<'a> StaticSolver<'a> {
                 norm_em = norm_ei;
             }
             let us: Vec<f64> = uv.iter().map(|v| v * s).collect();
-            for i in 0..self.neq {
-                self.ui_step[i] += us[i];
-            }
+            self.update_increments(&us);
             let norm_r1 = dot(&r1, &r1);
             let normu = dot(&us, &us);
             let norm_u = dot(&self.ui_step, &self.ui_step);
@@ -1201,7 +1505,12 @@ impl<'a> StaticSolver<'a> {
         }
         let mut retries = 0usize;
         while tend - self.time > eps {
-            let saved = (self.u.clone(), self.ut.clone(), self.time);
+            let saved = (
+                self.u.clone(),
+                self.ut.clone(),
+                self.time,
+                self.rigid.bodies.clone(),
+            );
             let new_time = self.time + dt;
             self.time = if new_time > tend { tend } else { new_time };
             let t = self.time;
@@ -1233,7 +1542,7 @@ impl<'a> StaticSolver<'a> {
                     }
                     match ts.as_mut() {
                         Some(st) if st.retries < st.p.max_retries => {
-                            (self.u, self.ut, self.time) = saved;
+                            (self.u, self.ut, self.time, self.rigid.bodies) = saved;
                             dt = st.retry(dt);
                             retries += 1;
                             self.force_reform = true;
