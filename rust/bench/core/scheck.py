@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the Rust static solver (ROADMAP 4.1a) against C++ FEBio.
+"""Check the Rust static solver (ROADMAP 4.1a, 4.1b) against C++ FEBio.
 
 Models (febio_spec 4.0): a neo-Hookean block, fixed at its base, with its top face
 prescribed (compression and shear), a follower pressure on one side face and discrete
@@ -7,6 +7,9 @@ springs from the top corners to fixed ground nodes; hex8 and tet10 variants, fix
 steps and the automatic time stepper (with a dtmax load curve, i.e. must points). FEBio and
 the Rust solver run the same file; compared: the converged time points (to FEBio's printed precision), the iterations
 and retries of every step, and the final nodal displacements (relative to the largest).
+
+Rigid-body cases (4.1b): the bottom and top element layers are rigid bodies, the base
+fixed, the cap loaded with forces and moments (springs and pressure act on its nodes).
 
 usage: scheck.py --febio PATH/febio4 --workdir DIR [--n 4] [--threads 1]
 """
@@ -21,7 +24,8 @@ ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 KUHN = [(0, 1, 2, 6), (0, 2, 3, 6), (0, 3, 7, 6), (0, 7, 4, 6), (0, 4, 5, 6), (0, 5, 1, 6)]
 
 
-def model(n, elem="hex8", auto=False, steps=10, pressure=True, springs=True, sym=True, amp=1.0, must=True):
+def model(n, elem="hex8", auto=False, steps=10, pressure=True, springs=True, sym=True, amp=1.0, must=True,
+          rigid=False):
     nodes, hexes, mids = [], [], {}
     nz = n + 1
     for k in range(nz + 1):
@@ -84,15 +88,27 @@ def model(n, elem="hex8", auto=False, steps=10, pressure=True, springs=True, sym
         w('<time_stepper type="default"><max_retries>5</max_retries><opt_iter>6</opt_iter>'
           '<dtmin>0.001</dtmin>' + ('<dtmax lc="2">1</dtmax>' if must else '<dtmax>1</dtmax>') + '</time_stepper>')
     w('</Control>')
-    w('<Material><material id="1" name="m" type="neo-Hookean"><density>1</density><E>1</E><v>0.3</v></material></Material>')
+    w('<Material><material id="1" name="m" type="neo-Hookean"><density>1</density><E>1</E><v>0.3</v></material>')
+    if rigid:
+        w('<material id="2" name="base" type="rigid body"><density>1</density></material>'
+          '<material id="3" name="cap" type="rigid body"><density>2</density></material>')
+    w('</Material>')
     w('<Mesh><Nodes name="all">')
     for i, (x, y, z) in enumerate(nodes):
         w(f'<node id="{i + 1}">{x:.12g},{y:.12g},{z:.12g}</node>')
     w('</Nodes>')
-    w(f'<Elements type="{elem}" name="block">')
-    for e, c in enumerate(elems):
-        w(f'<elem id="{e + 1}">' + ",".join(map(str, c)) + '</elem>')
-    w('</Elements>')
+    # with rigid: the bottom layer of elements is a fixed rigid base, the top layer a
+    # loaded rigid cap
+    per_layer = len(elems) // nz
+    parts = ([("base", elems[:per_layer]), ("block", elems[per_layer:-per_layer]),
+              ("cap", elems[-per_layer:])] if rigid else [("block", elems)])
+    eid = 0
+    for name, el in parts:
+        w(f'<Elements type="{elem}" name="{name}">')
+        for c in el:
+            eid += 1
+            w(f'<elem id="{eid}">' + ",".join(map(str, c)) + '</elem>')
+        w('</Elements>')
     w(f'<Surface name="side">' + "".join(f'<{ftype} id="{i + 1}">' + ",".join(map(str, f)) + f'</{ftype}>'
                                           for i, f in enumerate(faces)) + '</Surface>')
     w('<NodeSet name="base">' + ",".join(map(str, base)) + '</NodeSet>')
@@ -103,17 +119,31 @@ def model(n, elem="hex8", auto=False, steps=10, pressure=True, springs=True, sym
           '</DiscreteSet>')
     w('</Mesh>')
     w('<MeshDomains><SolidDomain name="block" mat="m"/>')
+    if rigid:
+        w('<SolidDomain name="base" mat="base"/><SolidDomain name="cap" mat="cap"/>')
     w('</MeshDomains>')
     if springs:
         w('<Discrete><discrete_material id="1" name="sp" type="nonlinear spring"><scale>1</scale>'
           '<measure>elongation</measure><force lc="3">1</force></discrete_material>'
           '<discrete dmat="1" discrete_set="sp"/></Discrete>')
     w('<Boundary>')
-    w('<bc name="fix" type="zero displacement" node_set="base"><x_dof>1</x_dof><y_dof>1</y_dof><z_dof>1</z_dof></bc>')
+    if not rigid:
+        w('<bc name="fix" type="zero displacement" node_set="base"><x_dof>1</x_dof><y_dof>1</y_dof><z_dof>1</z_dof></bc>')
     w('<bc name="g" type="zero displacement" node_set="ground"><x_dof>1</x_dof><y_dof>1</y_dof><z_dof>1</z_dof></bc>')
-    w(f'<bc name="pz" type="prescribed displacement" node_set="top"><dof>z</dof><value lc="1">{-0.3 * amp:.12g}</value><relative>0</relative></bc>')
-    w(f'<bc name="px" type="prescribed displacement" node_set="top"><dof>x</dof><value lc="1">{0.25 * amp:.12g}</value><relative>0</relative></bc>')
+    if not rigid:
+        w(f'<bc name="pz" type="prescribed displacement" node_set="top"><dof>z</dof><value lc="1">{-0.3 * amp:.12g}</value><relative>0</relative></bc>')
+        w(f'<bc name="px" type="prescribed displacement" node_set="top"><dof>x</dof><value lc="1">{0.25 * amp:.12g}</value><relative>0</relative></bc>')
     w('</Boundary>')
+    if rigid:
+        # base fixed; cap: compression, shear and moments about all three axes
+        w('<Rigid><rigid_bc name="rb_base" type="rigid_fixed"><rb>base</rb><Rx_dof>1</Rx_dof><Ry_dof>1</Ry_dof>'
+          '<Rz_dof>1</Rz_dof><Ru_dof>1</Ru_dof><Rv_dof>1</Rv_dof><Rw_dof>1</Rw_dof></rigid_bc>')
+        for name, ty, dof, v in (("fz", "rigid_force", "Rz", -0.25 * amp), ("fx", "rigid_force", "Rx", 0.05 * amp),
+                                 ("mx", "rigid_moment", "Ru", 0.04 * amp), ("my", "rigid_moment", "Rv", -0.03 * amp),
+                                 ("mz", "rigid_moment", "Rw", 0.02 * amp)):
+            w(f'<rigid_load name="{name}" type="{ty}"><rb>cap</rb><dof>{dof}</dof>'
+              f'<value lc="1">{v:.12g}</value><load_type>LOAD</load_type></rigid_load>')
+        w('</Rigid>')
     if pressure:
         w('<Loads><surface_load type="pressure" surface="side"><pressure lc="1">0.08</pressure>'
           '<symmetric_stiffness>1</symmetric_stiffness><linear>0</linear></surface_load></Loads>')
@@ -176,6 +206,9 @@ def main():
         ("tet10_auto", dict(elem="tet10", auto=True)),
         # one step of the whole load fails (inverted elements): retries with cutbacks
         ("hex8_retry", dict(elem="hex8", auto=True, steps=1, amp=2.8, must=False)),
+        # rigid base (fixed) and cap (forces and moments), springs and pressure on rigid nodes
+        ("hex8_rigid", dict(elem="hex8", rigid=True, auto=True)),
+        ("tet10_rigid", dict(elem="tet10", rigid=True, sym=False)),
     ]
     ok = True
     for name, kw in cases:
