@@ -8,7 +8,7 @@ force; rust/bench/qoi.py definitions; FEBio's from its 12-digit log and float32 
 file) and wall time.
 
 usage: fsolve.py --febio PATH/febio4 --workdir DIR [--models 59F_L45_hybrid,...]
-                 [--threads 4] [--solver pardiso] [--json out.json]
+                 [--threads 4] [--solver pardiso] [--max-residual 1e20] [--json out.json]
 """
 import argparse
 import json
@@ -47,6 +47,9 @@ def main():
     ap.add_argument("--models", default="59F_L45_hybrid")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--solver", default="pardiso")
+    ap.add_argument("--max-residual", type=float, default=0.0,
+                    help="add <max_residual> to the Control block of both runs (FEBio option; "
+                         "a step whose squared residual norm reaches it is retried)")
     ap.add_argument("--json")
     a = ap.parse_args()
     os.makedirs(a.workdir, exist_ok=True)
@@ -57,6 +60,11 @@ def main():
     results = []
     for model in a.models.split(","):
         feb = F.prepare(src, a.workdir, model)
+        if a.max_residual > 0:
+            text = open(feb, encoding="latin-1").read()
+            if "<max_residual>" not in text:
+                text = text.replace("<Control>", f"<Control>\n\t\t<max_residual>{a.max_residual:g}</max_residual>", 1)
+                open(feb, "w", encoding="latin-1").write(text)
         fr = F.run(a.workdir, feb, "febio", os.path.abspath(a.febio), a.solver, a.threads, 0)
         flog = open(os.path.join(a.workdir, "febio_r0", model + ".log"), encoding="latin-1").read()
         fsteps = febio_steps(flog)

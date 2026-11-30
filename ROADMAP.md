@@ -88,7 +88,7 @@ Status: ✅ done · 🔄 in progress · ⬜ planned
 | 4.8b | Node-on-facet contact (`sliding_with_gaps`, used by 49F L1–L5 hybrid) | ✅ |
 | 4.9 | Log and `.xplt` output (FEBio Studio compatible) | ⬜ |
 | 4.10 | Python bindings (PyO3, NumPy arrays) | ⬜ |
-| 4.11 | Gate: Finley models match C++ FEBio (L4–L5: 49F hex, 49F hybrid, 59F hybrid match step by step) | 🟡 |
+| 4.11 | Gate: Finley models match C++ FEBio (all 16: same equations and iterations on every step, QoIs to ≤2.5e-8) | ✅ |
 
 ## Phase 5 — Beyond the C++ baseline
 

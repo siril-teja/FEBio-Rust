@@ -12,6 +12,39 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [1.15.1] - 2026-11-30
+
+### Tests
+- **ROADMAP 4.11 gate passed:** all 16 Finley et al. (2018) models solve in Rust and match C++ FEBio. Every model has the same equations, the same converged step times and the same iterations on every step. QoIs agree to ≤2.4e-12 (ROM), ≤7.1e-10 (IDP) and ≤2.5e-8 (facet force); FEBio's values are float32 from the plot file. Rust is 1.27–1.74× faster at 4 threads.
+- **`fsolve.py --max-residual`** adds FEBio's `<max_residual>` control to both runs. See the 49F L1–L5 hybrid note below.
+- Results in `rust/bench/results/finley_rust_gate.json`.
+
+### Validation (Finley et al. 2018; 4 threads, 4-core container; FEBio with PARDISO; relative QoI differences)
+| model | equations | steps | iterations (FEBio = Rust) | ROM | IDP | facet force | FEBio | Rust | speedup |
+|---|---|---|---|---|---|---|---|---|---|
+| 49F L1–L2 hex | 94,176 | 100 | 373 | 3.7e-13 | 4.9e-11 | 0 | 354 s | 243 s | 1.46× |
+| 49F L2–L3 hex | 98,319 | 100 | 364 | 1.5e-12 | 2.8e-10 | 6.2e-9 | 361 s | 249 s | 1.45× |
+| 49F L3–L4 hex | 103,857 | 100 | 372 | 7.1e-13 | 2.0e-10 | 2.4e-8 | 370 s | 254 s | 1.46× |
+| 49F L4–L5 hex | 110,508 | 100 | 368 | 5.9e-13 | 1.3e-10 | 5.4e-9 | 400 s | 250 s | 1.60× |
+| 49F L1–L5 hex | 280,467 | 100 | 958 | 1.2e-12 | 6.3e-10 | 1.6e-8 | 1786 s | 1092 s | 1.63× |
+| 49F L1–L2 hybrid | 96,807 | 15 | 101 | 1.3e-12 | 7.1e-10 | 0 | 87 s | 57 s | 1.53× |
+| 49F L2–L3 hybrid | 106,482 | 15 | 115 | 4.8e-13 | 3.9e-10 | 8.3e-9 | 99 s | 60 s | 1.64× |
+| 49F L3–L4 hybrid | 113,238 | 15 | 159 | 1.1e-12 | 3.9e-10 | 1.0e-8 | 120 s | 78 s | 1.55× |
+| 49F L4–L5 hybrid | 112,764 | 15 | 97 | 2.9e-14 | 2.3e-10 | 0 | 99 s | 59 s | 1.67× |
+| 49F L1–L5 hybrid ¹ | 289,827 | 102 | 655 | 2.4e-12 | 6.5e-10 | 2.2e-8 | 1529 s | 1208 s | 1.27× |
+| 49F L1–L5 tet10 | 290,283 | 100 | 668 | 1.7e-12 | 6.3e-10 | 0 | 1771 s | 1017 s | 1.74× |
+| 59F L1–L2 hybrid | 51,465 | 100 | 347 | 3.3e-13 | 3.5e-10 | 0 | 185 s | 114 s | 1.63× |
+| 59F L2–L3 hybrid | 61,413 | 100 | 345 | 1.3e-14 | 1.3e-10 | 0 | 183 s | 123 s | 1.49× |
+| 59F L3–L4 hybrid | 62,811 | 100 | 344 | 1.1e-12 | 2.2e-10 | 0 | 224 s | 139 s | 1.61× |
+| 59F L4–L5 hybrid | 49,971 | 100 | 378 | 4.5e-13 | 1.5e-10 | 0 | 165 s | 113 s | 1.46× |
+| 59F L1–L5 hybrid | 170,478 | 100 | 867 | 2.4e-12 | 5.8e-10 | 2.5e-8 | 1250 s | 916 s | 1.37× |
+
+¹ **49F L1–L5 hybrid** was run with `max_residual = 1e20` in both solvers.
+- **Step 16:** both solvers blow up to a residual of ~1e11, then retry after inverted elements; they agree on the step to ~6 digits.
+- **First attempt at step 17:** the residual reaches ~1e55. Whether elements then invert depends on round-off: with PARDISO, FEBio detects 17 inverted elements and retries. The Rust factorization's round-off leaves no element inverted, and with `rtol = 0` Rust accepts the state, then fails one step later.
+- **Older FEBio:** the original FEBio log shipped with the model takes a third path through step 16 (residual ~1e9, no retries).
+- **With the guard:** `max_residual` makes that blow-up a retry in both solvers, and the runs then agree on every step. FEBio's unguarded run gives the same 102 steps, 655 iterations and QoIs.
+
 ## [1.15.0] - 2026-11-30
 
 ### Added
