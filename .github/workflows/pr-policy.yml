@@ -9,7 +9,8 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read
+  # write: to remove the coding environment's session footer from the description
+  pull-requests: write
 
 # A newer event for the same PR (e.g. the description edited right after opening)
 # cancels the older run instead of leaving a stale failure next to the new result.
@@ -35,5 +36,11 @@ jobs:
           sleep 30
           curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$URL" > "$RUNNER_TEMP/pr.json"
           echo "PR_JSON=$RUNNER_TEMP/pr.json" >> "$GITHUB_ENV"
+      - name: Remove the coding environment's session footer
+        # Edits made with the workflow token do not trigger another run.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          URL: ${{ github.api_url }}/repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+        run: python3 ci/strip_footer.py
       - name: Check
         run: python3 ci/pr_policy.py
