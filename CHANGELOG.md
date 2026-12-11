@@ -12,6 +12,22 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [1.15.4] - 2026-12-11
+
+### Performance
+- **Linear solver: descendant updates skip the unused upper part.** In the supernodal LDLᵀ, each descendant update was computed as a full rectangle, although only the part on or below the target column is used. At the top of the tree that was 16–50 % of the update flops.
+  - Updates are now applied in column blocks of a fixed width (64). The rows of each block start at its first column, so the upper part is never computed.
+  - The block width does not depend on the thread count: the serial and parallel paths issue the same gemms, so results stay bitwise identical for any thread count (checked at 1–4 threads).
+  - Factorization of the 59F L4–L5 hybrid stiffness matrix: 0.46–0.52 s → 0.37–0.42 s (4 threads).
+
+| model (4 threads, 4-core container) | factor before | factor after | wall before | wall after | output |
+|---|---|---|---|---|---|
+| 59F L4–L5 hybrid | 51.5 s | 39.8 s | 88 s | 75 s | identical |
+| 49F L4–L5 hybrid | 23.2–27.8 s | 22.9–29.5 s | 43–51 s | 43–54 s | identical (no gain: smaller top supernodes) |
+| 49F L4–L5 hex | 111.6 s | 86.7 s | 190 s | 161 s | ≤ 8.6e-15 relative |
+
+On 49F L4–L5 hex, the shorter gemms round differently: the displacements differ by ≤ 8.6e-15 relative, with the same steps and iterations; ROM, IDP and facet force agree to 5e-16, 4e-16 and 2.1e-13 relative. On the two hybrid models the output is byte-identical.
+
 ## [1.15.3] - 2026-12-11
 
 ### Performance

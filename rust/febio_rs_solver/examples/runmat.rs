@@ -63,5 +63,6 @@ fn main() {
         .sum::<f64>()
         .sqrt()
         / xt.iter().map(|a| a * a).sum::<f64>().sqrt();
-    println!("solve {ts:.4}s rel error {en:.3e}");
+    let h = x.iter().fold(0u64, |h, v| h.rotate_left(5) ^ v.to_bits());
+    println!("solve {ts:.4}s rel error {en:.3e} hash {h:016x}");
 }
