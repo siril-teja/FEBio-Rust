@@ -7,6 +7,32 @@ use crate::model::{Material, Node};
 /// Fourth-order tensor, full storage: c[i][j][k][l].
 pub type Tens4 = [[[[f64; 3]; 3]; 3]; 3];
 
+/// Elasticity tensor in FEBio's Voigt order (xx, yy, zz, xy, yz, xz): d[a][b] =
+/// c[VOIGT[a]][VOIGT[b]].
+pub type Voigt = [[f64; 6]; 6];
+
+/// FEBio's Voigt index pairs
+pub const VOIGT: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (0, 1), (1, 2), (0, 2)];
+
+/// the Voigt matrix of a full tensor
+pub fn to_voigt(c: &Tens4) -> Voigt {
+    voigt_from(|i, j, k, l| c[i][j][k][l])
+}
+
+/// the Voigt matrix with entries e(i, j, k, l) (only the 36 entries it holds are evaluated)
+#[inline(always)]
+fn voigt_from(e: impl Fn(usize, usize, usize, usize) -> f64) -> Voigt {
+    let mut d = [[0.0; 6]; 6];
+    for (a, row) in d.iter_mut().enumerate() {
+        let (i, j) = VOIGT[a];
+        for (b, v) in row.iter_mut().enumerate() {
+            let (k, l) = VOIGT[b];
+            *v = e(i, j, k, l);
+        }
+    }
+    d
+}
+
 /// A material point: local material coordinate system (columns = axes, from
 /// [`ElasticMaterial::local_cs`]) and reference position (some fiber generators use it).
 #[derive(Clone, Copy, Debug)]
@@ -30,6 +56,11 @@ pub trait ElasticMaterial: Send + Sync {
     fn stress(&self, f: &Mat3, pt: &Point) -> Mat3;
     /// spatial elasticity tensor (FEBio's `Tangent`) at deformation gradient F
     fn tangent(&self, f: &Mat3, pt: &Point) -> Tens4;
+    /// stress and the Voigt elasticity matrix together; implementations share the work and
+    /// evaluate each entry exactly as `stress` and `tangent` do
+    fn stress_tangent(&self, f: &Mat3, pt: &Point) -> (Mat3, Voigt) {
+        (self.stress(f, pt), to_voigt(&self.tangent(f, pt)))
+    }
     /// local material coordinate system of an element, from its reference nodal positions
     /// (FEBio `mat_axis`; identity when the material has none)
     fn local_cs(&self, _x0: &[[f64; 3]]) -> Mat3 {
@@ -150,6 +181,19 @@ impl ElasticMaterial for NeoHookean {
             }
         }
         c
+    }
+
+    fn stress_tangent(&self, f: &Mat3, pt: &Point) -> (Mat3, Voigt) {
+        let s = self.stress(f, pt);
+        let j = det3(f);
+        let (lam, mu) = self.lame();
+        let lam1 = lam / j;
+        let mu1 = (mu - lam * j.ln()) / j;
+        let d = voigt_from(|i, j2, k, l| {
+            lam1 * I3[i][j2] * I3[k][l]
+                + 2.0 * mu1 * 0.5 * (I3[i][k] * I3[j2][l] + I3[i][l] * I3[j2][k])
+        });
+        (s, d)
     }
 }
 
@@ -313,7 +357,36 @@ impl HolmesMow {
     }
 }
 
+impl HolmesMow {
+    fn stress_from(&self, b: &Mat3, b2: &Mat3, eq: f64, j: f64) -> Mat3 {
+        let (lam, mu, ha) = self.lame();
+        let i1 = b[0][0] + b[1][1] + b[2][2];
+        let mut s = [[0.0; 3]; 3];
+        for r in 0..3 {
+            for c in 0..3 {
+                s[r][c] = 0.5 / j
+                    * eq
+                    * ((2.0 * mu + lam * (i1 - 1.0)) * b[r][c] - lam * b2[r][c] - ha * I3[r][c]);
+            }
+        }
+        s
+    }
+}
+
 impl ElasticMaterial for HolmesMow {
+    fn stress_tangent(&self, f: &Mat3, _pt: &Point) -> (Mat3, Voigt) {
+        let (lam, _mu, ha) = self.lame();
+        let (b, b2, eq, j) = self.parts(f);
+        let s = self.stress_from(&b, &b2, eq, j);
+        let k1 = 4.0 * self.beta / ha * j / eq;
+        let d = voigt_from(|i, jj, k, l| {
+            let b4 = 0.5 * (b[i][k] * b[jj][l] + b[i][l] * b[jj][k]);
+            let i4 = 0.5 * (I3[i][k] * I3[jj][l] + I3[i][l] * I3[jj][k]);
+            k1 * s[i][jj] * s[k][l] + eq / j * (lam * (b[i][jj] * b[k][l] - b4) + ha * i4)
+        });
+        (s, d)
+    }
+
     fn stress(&self, f: &Mat3, _pt: &Point) -> Mat3 {
         let (lam, mu, ha) = self.lame();
         let (b, b2, eq, j) = self.parts(f);
@@ -512,6 +585,55 @@ impl ElasticMaterial for FiberExpPow {
         s
     }
 
+    fn stress_tangent(&self, f: &Mat3, pt: &Point) -> (Mat3, Voigt) {
+        let (x, nn, j) = self.parts(f, pt);
+        let mut s = [[0.0; 3]; 3];
+        if x < f64::EPSILON {
+            return (s, [[0.0; 6]; 6]);
+        }
+        // shared by the stress (exp argument) and the tangent (tmp)
+        let tmp = self.alpha * x.powf(self.beta);
+        let etmp = tmp.exp();
+        let wl = self.ksi * x.powf(self.beta - 1.0) * etmp;
+        for r in 0..3 {
+            for c in 0..3 {
+                s[r][c] = nn[r][c] * 2.0 * wl / j;
+            }
+        }
+        let b = if self.mu != 0.0 {
+            let b = left_cauchy_green(f);
+            let mut bmi = b;
+            for (i, row) in bmi.iter_mut().enumerate() {
+                row[i] -= 1.0;
+            }
+            let nb = mul(&nn, &bmi);
+            for r in 0..3 {
+                for c in 0..3 {
+                    s[r][c] += 0.5 * (nb[r][c] + nb[c][r]) * self.mu / j;
+                }
+            }
+            b
+        } else {
+            I3
+        };
+        let wll = self.ksi * x.powf(self.beta - 2.0) * ((tmp + 1.0) * self.beta - 1.0) * etmp;
+        let mu = self.mu;
+        let sm = mu / j;
+        let d = voigt_from(|i, jj, k, l| {
+            let mut v = nn[i][jj] * nn[k][l] * 4.0 * wll / j;
+            if mu != 0.0 {
+                v += sm
+                    * 0.5
+                    * (nn[i][k] * b[jj][l]
+                        + nn[i][l] * b[jj][k]
+                        + b[i][k] * nn[jj][l]
+                        + b[i][l] * nn[jj][k]);
+            }
+            v
+        });
+        (s, d)
+    }
+
     fn tangent(&self, f: &Mat3, pt: &Point) -> Tens4 {
         let (x, nn, j) = self.parts(f, pt);
         let mut c = [[[[0.0; 3]; 3]; 3]; 3];
@@ -607,6 +729,24 @@ impl ElasticMaterial for Mixture {
             }
         }
         c
+    }
+    fn stress_tangent(&self, f: &Mat3, pt: &Point) -> (Mat3, Voigt) {
+        let mut s = [[0.0; 3]; 3];
+        let mut d = [[0.0; 6]; 6];
+        for p in &self.parts {
+            let (sp, dp) = p.stress_tangent(f, pt);
+            for r in 0..3 {
+                for c in 0..3 {
+                    s[r][c] += sp[r][c];
+                }
+            }
+            for a in 0..6 {
+                for b in 0..6 {
+                    d[a][b] += dp[a][b];
+                }
+            }
+        }
+        (s, d)
     }
     fn local_cs(&self, x0: &[[f64; 3]]) -> Mat3 {
         self.axes.as_ref().map(|a| a.eval(x0)).unwrap_or(I3)

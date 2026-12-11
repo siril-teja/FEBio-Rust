@@ -279,12 +279,13 @@ name = "febio_core"
 version = "0.1.0"
 dependencies = [
  "febio_rs_solver",
+ "rayon",
  "roxmltree",
 ]
 
 [[package]]
 name = "febio_rs_solver"
-version = "1.15.0"
+version = "1.15.1"
 dependencies = [
  "faer",
  "libc",
