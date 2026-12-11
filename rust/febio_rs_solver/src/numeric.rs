@@ -57,6 +57,8 @@ pub struct FactorOptions {
 /// the serial and the parallel paths then issue identical gemms, and the row range of each
 /// block can start at its first column (the upper part of the update is never computed).
 const UPD_BW: usize = 64;
+/// forward-solve updates with at least this many entries are split over threads
+const GATHER_PAR: usize = 1 << 17;
 
 fn profiling() -> bool {
     static P: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -65,6 +67,7 @@ fn profiling() -> bool {
 
 thread_local! {
     static WS: RefCell<Workspace> = RefCell::new(Workspace::default());
+    static GBUF: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
 }
 
 #[derive(Default)]
@@ -610,7 +613,12 @@ pub fn solve_permuted_par(
         let b = sym.sn_begin[s];
         let k = sym.k(s);
         let upds = sym.updates(s);
-        let gather = |u: &crate::symbolic::Update, acc: &mut [f64]| {
+        // acc[rows - b] -= L_d[rows, :] * y_d for one descendant update. The target entries are
+        // gathered once, the columns applied as contiguous AXPYs (per entry the same operations
+        // in the same order as indexing acc directly) and scattered back. Large updates are
+        // split into row blocks that run concurrently: they write disjoint entries, so the
+        // result is the same.
+        let gather = |u: &crate::symbolic::Update, acc: &mut [f64], par: bool| {
             let dsn = u.d as usize;
             let kd = sym.k(dsn);
             let md = sym.m(dsn);
@@ -618,15 +626,36 @@ pub fn solve_permuted_par(
             let pd = sym.pattern(dsn);
             let (r0, r1) = (u.r0 as usize, u.r1 as usize);
             let ld = unsafe { panel_ref(lp as *const f64, sym.val_ptr[dsn], md, kd) };
-            for j in 0..kd {
-                let yj = unsafe { *xq.get().add(bd + j) };
-                if yj == 0.0 {
-                    continue;
+            let y = unsafe { std::slice::from_raw_parts(xq.get().add(bd), kd) };
+            let block = |q0: usize, q1: usize, tmp: &mut Vec<f64>, acc: &mut [f64]| {
+                let rows = &pd[q0..q1];
+                tmp.clear();
+                tmp.extend(rows.iter().map(|&r| acc[r - b]));
+                for (j, &yj) in y.iter().enumerate() {
+                    if yj == 0.0 {
+                        continue;
+                    }
+                    let col = &ld.col(j).try_as_col_major().unwrap().as_slice()[kd + q0..kd + q1];
+                    for (a, &l) in tmp.iter_mut().zip(col) {
+                        *a -= l * yj;
+                    }
                 }
-                let col = ld.col(j);
-                for t in r0..r1 {
-                    acc[pd[t] - b] -= col[kd + t] * yj;
+                for (&r, &v) in rows.iter().zip(tmp.iter()) {
+                    acc[r - b] = v;
                 }
+            };
+            const RB: usize = 128;
+            if par && (r1 - r0) * kd >= GATHER_PAR && r1 - r0 > RB {
+                let accp = SyncPtr(acc.as_mut_ptr());
+                let alen = acc.len();
+                (r0..r1).into_par_iter().step_by(RB).for_each(|q0| {
+                    // SAFETY: row blocks touch disjoint entries of acc
+                    let acc = unsafe { std::slice::from_raw_parts_mut(accp.get(), alen) };
+                    let mut tmp = Vec::with_capacity(RB);
+                    block(q0, (q0 + RB).min(r1), &mut tmp, acc);
+                });
+            } else {
+                GBUF.with(|g| block(r0, r1, &mut g.borrow_mut(), acc));
             }
         };
         // Deterministic gather: the updates are split into fixed-size chunks (independent of
@@ -638,7 +667,7 @@ pub fn solve_permuted_par(
         let chunk_sum = |ci: usize| -> Vec<f64> {
             let mut acc = vec![0.0f64; k];
             for u in &upds[ci * CHUNK..((ci + 1) * CHUNK).min(upds.len())] {
-                gather(u, &mut acc);
+                gather(u, &mut acc, par);
             }
             acc
         };
@@ -701,14 +730,28 @@ pub fn solve_permuted_par(
         solve_unit_upper_triangular_in_place(ls.subrows(0, k).transpose(), xm, Par::Seq);
     };
 
+    let tp = std::time::Instant::now();
     // forward
     subtrees.par_iter().with_max_len(1).for_each(|&r| {
         for s in sym.first_desc[r]..=r {
             fwd(s, false);
         }
     });
+    let t1 = tp.elapsed().as_secs_f64();
     for &s in top {
         fwd(s, true);
+    }
+    let t2 = tp.elapsed().as_secs_f64();
+    if profiling() {
+        let (mut ef, mut eb, mut nu) = (0usize, 0usize, 0usize);
+        for &s in top {
+            eb += (sym.m(s) - sym.k(s)) * sym.k(s);
+            for u in sym.updates(s) {
+                ef += (u.r1 - u.r0) as usize * sym.k(u.d as usize);
+                nu += 1;
+            }
+        }
+        eprintln!("solve top: fwd entries {ef} ({nu} updates), bwd entries {eb}");
     }
     // diagonal
     {
@@ -720,13 +763,26 @@ pub fn solve_permuted_par(
             }
         });
     }
+    let t3 = tp.elapsed().as_secs_f64();
     // backward
     for &s in top.iter().rev() {
         bwd(s, true);
     }
+    let t4 = tp.elapsed().as_secs_f64();
     subtrees.par_iter().with_max_len(1).for_each(|&r| {
         for s in (sym.first_desc[r]..=r).rev() {
             bwd(s, false);
         }
     });
+    if profiling() {
+        let t5 = tp.elapsed().as_secs_f64();
+        eprintln!(
+            "solve: fwd sub {:.4} top {:.4} diag {:.4} bwd top {:.4} sub {:.4}",
+            t1,
+            t2 - t1,
+            t3 - t2,
+            t4 - t3,
+            t5 - t4
+        );
+    }
 }
