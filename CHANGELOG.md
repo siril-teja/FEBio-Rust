@@ -12,6 +12,23 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [1.15.5] - 2026-12-11
+
+### Performance
+- **Linear solver: faster forward solves.** The forward substitution gathers each descendant's contribution into its supernode.
+  - The target entries are now gathered once per update into a contiguous buffer, the columns are applied as vectorizable AXPYs, and the result is scattered back.
+  - Large updates (≥ 131,072 entries) are split into 128-row blocks that run concurrently. The blocks write disjoint entries.
+  - Every entry receives the same operations in the same order as before, so solutions are bitwise identical to 1.15.4 for any thread count.
+  - Per solve at 4 threads: 59F L4–L5 hybrid 38 → 29 ms, 49F L4–L5 hex 94 → 75 ms.
+
+| model (4 threads, 4-core container) | solve before | solve after | wall before | wall after | output |
+|---|---|---|---|---|---|
+| 59F L4–L5 hybrid | 16.2 s | 11.9 s | 75 s | 70 s | identical |
+| 49F L4–L5 hex | 36.4 s | 28.4 s | 158 s | 145 s | identical |
+| 49F L4–L5 hybrid | 10.9 s | 10.8 s | 45 s | 44 s | identical |
+
+Output is byte-identical, so iterations and QoIs (ROM, IDP, facet force) are unchanged.
+
 ## [1.15.4] - 2026-12-11
 
 ### Performance
