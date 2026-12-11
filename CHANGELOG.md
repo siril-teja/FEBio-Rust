@@ -25,14 +25,14 @@ The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0)
   - element vectors and matrices are flat and stack-allocated.
 - **Profile:** `StaticSolver::prof` holds per-phase wall times; the `solve` example prints them.
 
-| model (4 threads, 4-core container) | equations | before | after | speedup | element time | output |
-|---|---|---|---|---|---|---|
-| 49F L4–L5 hex | 110,508 | 249 s | 169 s | 1.48× | | identical |
-| 49F L4–L5 hybrid | 112,764 | 53 s | 41 s | 1.29× | 17.2 → 5.9 s | identical |
-| 59F L4–L5 hybrid | 49,971 | 102 s | 78 s | 1.31× | | identical |
-| 49F L1–L5 tet10 | 290,283 | 1001 s | 780 s | 1.28× | | identical |
+| model (4 threads, 4-core container) | equations | before | after | speedup | output |
+|---|---|---|---|---|---|
+| 49F L4–L5 hex | 110,508 | 249 s | 169 s | 1.48× | identical |
+| 49F L4–L5 hybrid | 112,764 | 53 s | 41 s | 1.29× | identical |
+| 59F L4–L5 hybrid | 49,971 | 102 s | 78 s | 1.31× | identical |
+| 49F L1–L5 tet10 | 290,283 | 1001 s | 780 s | 1.28× | identical |
 
-"Identical": the final displacements are byte-identical to 1.15.1, so iterations and QoIs are unchanged and still match FEBio. `scheck.py` passes at 1 and 4 threads. Element work is now 10–15 % of wall time; factorization and solves take 66–83 %.
+"Identical": the final displacements are byte-identical to 1.15.1, so iterations and QoIs are unchanged and still match FEBio. On 49F L4–L5 hybrid, element time fell from 17.2 s to 5.9 s. `scheck.py` passes at 1 and 4 threads. Element work is now 10–15 % of wall time; factorization and solves take 66–83 %.
 
 ## [1.15.1] - 2026-11-30
 
