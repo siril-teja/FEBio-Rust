@@ -12,6 +12,28 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [1.15.3] - 2026-12-11
+
+### Performance
+- **Rust static solver: parallel element loops** (ROADMAP 5.1, in part).
+  - **Residual:** internal forces are computed in parallel and added into R in element order.
+  - **Stiffness:** element matrices are computed in parallel, chunk by chunk. They are then assembled by threads that each own a contiguous range of matrix columns and right-hand-side rows and add the chunk in element order. Every entry is summed in the serial order, so results are bit-identical to the serial code for any thread count.
+  - **Position cache:** the matrix positions of each element's entries are cached when the pattern is built (u32, at most ~250 MB on the largest Finley model).
+- **Leaner element kernels** (same arithmetic per value):
+  - reference shape-function gradients are computed once per element;
+  - materials return the stress and the 6×6 Voigt tangent together (`ElasticMaterial::stress_tangent`), evaluating each `exp`/`powf` once and only the 36 tangent entries the stiffness uses;
+  - element vectors and matrices are flat and stack-allocated.
+- **Profile:** `StaticSolver::prof` holds per-phase wall times; the `solve` example prints them.
+
+| model (4 threads, 4-core container) | equations | before | after | speedup | output |
+|---|---|---|---|---|---|
+| 49F L4–L5 hex | 110,508 | 249 s | 169 s | 1.48× | identical |
+| 49F L4–L5 hybrid | 112,764 | 53 s | 41 s | 1.29× | identical |
+| 59F L4–L5 hybrid | 49,971 | 102 s | 78 s | 1.31× | identical |
+| 49F L1–L5 tet10 | 290,283 | 1001 s | 780 s | 1.28× | identical |
+
+"Identical": the final displacements are byte-identical to 1.15.2, so iterations and QoIs are unchanged and still match FEBio. On 49F L4–L5 hybrid, element time fell from 17.2 s to 5.9 s. `scheck.py` passes at 1 and 4 threads. Element work is now 10–15 % of wall time; factorization and solves take 66–83 %.
+
 ## [1.15.2] - 2026-12-11
 
 ### CI

@@ -8,4 +8,5 @@ publish = false
 
 [dependencies]
 roxmltree = "0.20"
+rayon = "1.10"
 febio_rs_solver = { path = "../febio_rs_solver" }

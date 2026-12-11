@@ -30,7 +30,7 @@
 //!   `DoAugmentations` (the residual is recomputed and the iterations continue).
 #![allow(clippy::needless_range_loop)]
 use crate::contact::{ContactMatrix, SlidingInterface};
-use crate::element::{det3, ElementTraits, Mat3};
+use crate::element::{det3, inv3, ElementTraits, Mat3};
 use crate::loadcurve::{LoadCurve, LoadCurves};
 use crate::material::{from_model, ElasticMaterial, Point};
 use crate::model::{Model, Node};
@@ -39,6 +39,8 @@ use crate::rigid::{Quat, RigidSystem};
 use crate::spring::Springs;
 use crate::surface::{pressure_stiffness, FacetTraits, PressureLoad};
 use febio_rs_solver::Solver as LinSolver;
+use rayon::prelude::*;
+use std::time::Instant;
 
 /// Solver controls (FEBio names; defaults are FEBio's solid-solver defaults).
 #[derive(Clone, Debug)]
@@ -366,12 +368,74 @@ fn read_bcs(m: &Model) -> Result<Vec<Bc>, String> {
     Ok(out)
 }
 
+/// node indices, local axes and integration point positions of an element
+type Elem = (Vec<usize>, Mat3, Vec<[f64; 3]>);
+
 /// Deformable solid elements of one block, with their material.
 struct Block {
     tr: ElementTraits,
     mat: Box<dyn ElasticMaterial>,
     /// node indices, local axes and integration point positions of each element
-    elems: Vec<(Vec<usize>, Mat3, Vec<[f64; 3]>)>,
+    elems: Vec<Elem>,
+    /// reference shape-function gradients dH_a/dX of each element, [g * nodes + a]
+    g0: Vec<Vec<[f64; 3]>>,
+}
+
+/// largest number of element nodes the kernels handle on the stack
+const MAXN: usize = 27;
+
+/// deformation gradient F = sum_a x_a ⊗ G0_a, current shape-function gradients and
+/// det(dx/dxi) at integration point g (ElementTraits::deformation_gradient / gradients,
+/// same arithmetic)
+#[inline(always)]
+fn kinematics(
+    tr: &ElementTraits,
+    g0: &[[f64; 3]],
+    xt: &[[f64; 3]],
+    g: usize,
+    gr: &mut [[f64; 3]; MAXN],
+) -> (Mat3, f64) {
+    let n = xt.len();
+    let mut f = [[0.0; 3]; 3];
+    for (a, ga) in g0[g * n..(g + 1) * n].iter().enumerate() {
+        for i in 0..3 {
+            for k in 0..3 {
+                f[i][k] += xt[a][i] * ga[k];
+            }
+        }
+    }
+    let dh = &tr.dh[g];
+    let mut j = [[0.0; 3]; 3];
+    for (a, d) in dh.iter().enumerate() {
+        for i in 0..3 {
+            for k in 0..3 {
+                j[i][k] += xt[a][i] * d[k];
+            }
+        }
+    }
+    let det = det3(&j);
+    let ji = inv3(&j, det);
+    for (a, d) in dh.iter().enumerate() {
+        for i in 0..3 {
+            gr[a][i] = d[0] * ji[0][i] + d[1] * ji[1][i] + d[2] * ji[2][i];
+        }
+    }
+    (f, det)
+}
+
+/// reference gradients of all elements of a block
+fn reference_gradients(tr: &ElementTraits, elems: &[Elem], x0n: &[[f64; 3]]) -> Vec<Vec<[f64; 3]>> {
+    elems
+        .par_iter()
+        .map(|(conn, _, _)| {
+            let x0: Vec<[f64; 3]> = conn.iter().map(|&a| x0n[a]).collect();
+            let mut out = Vec::with_capacity(tr.gauss_points() * conn.len());
+            for g in 0..tr.gauss_points() {
+                out.extend(tr.gradients(&x0, g).0);
+            }
+            out
+        })
+        .collect()
 }
 
 /// Spine quantities of interest (see [`StaticSolver::qoi`]).
@@ -447,6 +511,11 @@ pub struct StaticSolver<'a> {
     ptr: Vec<usize>,
     idx: Vec<usize>,
     lin: LinSolver,
+    /// threads for the element loops
+    pool: rayon::ThreadPool,
+    nthreads: usize,
+    /// per block and element: matrix positions of the element matrix entries
+    ecache: Vec<Vec<Vec<u32>>>,
     // quasi-Newton state
     v: Vec<Vec<f64>>,
     w: Vec<Vec<f64>>,
@@ -460,6 +529,52 @@ pub struct StaticSolver<'a> {
     pub time: f64,
     pub steps: Vec<StepInfo>,
     pub log: bool,
+    /// wall time spent in the solver's phases
+    pub prof: Profile,
+}
+
+/// Write access to the part of the stiffness matrix whose major index (CSC column /
+/// CSR row) lies in `lo..hi`, and to the right-hand side rows `lo..hi`. Threads that own
+/// disjoint parts assemble the same elements in the same order, so every entry is summed
+/// in exactly the serial order (bit-identical results for any thread count).
+struct Part<'a> {
+    lo: usize,
+    hi: usize,
+    off: usize,
+    vals: &'a mut [f64],
+    fd: &'a mut [f64],
+}
+
+/// marks an element-matrix entry that is not assembled
+const NO_POS: u32 = u32::MAX;
+
+/// Wall time (seconds) per solver phase.
+#[derive(Clone, Debug, Default)]
+pub struct Profile {
+    /// residual: element internal forces
+    pub res_elems: f64,
+    /// of res_elems: adding element forces into R
+    pub res_scatter: f64,
+    /// residual: contact forces
+    pub res_contact: f64,
+    /// residual: everything else (springs, loads, rigid bodies, assembly into R)
+    pub res_other: f64,
+    /// contact projection at each kinematic update
+    pub update_contact: f64,
+    /// reformation: contact stiffness
+    pub ref_contact: f64,
+    /// reformation: element stiffness, computed and assembled
+    pub ref_elems: f64,
+    /// of ref_elems: element matrices (parallel)
+    pub ref_elem_compute: f64,
+    /// of ref_elems: assembly into the matrix (parallel over column ranges)
+    pub ref_elem_scatter: f64,
+    /// reformation: springs, loads, contact assembly
+    pub ref_other: f64,
+    /// factorization
+    pub factor: f64,
+    /// BFGS solves (back substitution + updates)
+    pub solve: f64,
 }
 
 /// quaternion of a Cayley rotation vector v: angle 2 atan(|v| / 2) about v
@@ -485,6 +600,94 @@ fn cayley_vector(q: &Quat) -> [f64; 3] {
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// internal force integral (sum of B^T sigma w) of element e of block b at positions x
+fn element_forces(b: &Block, e: usize, x: &[[f64; 3]]) -> Result<Vec<[f64; 3]>, StepError> {
+    let (conn, q, r0) = &b.elems[e];
+    let n = conn.len();
+    let mut xt = [[0.0; 3]; MAXN];
+    for (k, &a) in conn.iter().enumerate() {
+        xt[k] = x[a];
+    }
+    let xt = &xt[..n];
+    let mut fe = vec![[0.0; 3]; n];
+    let mut gr = [[0.0; 3]; MAXN];
+    for g in 0..b.tr.gauss_points() {
+        let (f, detj) = kinematics(&b.tr, &b.g0[e], xt, g, &mut gr);
+        if det3(&f) <= 0.0 {
+            return Err(StepError::NegativeJacobian);
+        }
+        let s = b.mat.stress(&f, &Point { q: *q, r0: r0[g] });
+        if detj <= 0.0 {
+            return Err(StepError::NegativeJacobian);
+        }
+        let w = detj * b.tr.weights[g];
+        for (a, gx) in gr[..n].iter().enumerate() {
+            for i in 0..3 {
+                fe[a][i] += (gx[0] * s[i][0] + gx[1] * s[i][1] + gx[2] * s[i][2]) * w;
+            }
+        }
+    }
+    Ok(fe)
+}
+
+/// element stiffness (material + geometric) of element e of block b at positions x,
+/// row-major (3n x 3n)
+fn element_stiffness(b: &Block, e: usize, x: &[[f64; 3]]) -> Vec<f64> {
+    let (conn, q, r0) = &b.elems[e];
+    let ne = conn.len();
+    let m = 3 * ne;
+    let mut xt = [[0.0; 3]; MAXN];
+    for (k, &a) in conn.iter().enumerate() {
+        xt[k] = x[a];
+    }
+    let xt = &xt[..ne];
+    let mut ke = vec![0.0; m * m];
+    let mut gr = [[0.0; 3]; MAXN];
+    for g in 0..b.tr.gauss_points() {
+        let (f, detj) = kinematics(&b.tr, &b.g0[e], xt, g, &mut gr);
+        let pt = Point { q: *q, r0: r0[g] };
+        let (s, dm) = b.mat.stress_tangent(&f, &pt);
+        let w = detj * b.tr.weights[g];
+        // geometric stiffness
+        for i in 0..ne {
+            for j in 0..ne {
+                let mut sg = 0.0;
+                for k in 0..3 {
+                    for l in 0..3 {
+                        sg += gr[i][k] * s[k][l] * gr[j][l];
+                    }
+                }
+                let kab = sg * w;
+                for d in 0..3 {
+                    ke[(3 * i + d) * m + 3 * j + d] += kab;
+                }
+            }
+        }
+        // material stiffness: B_i^T D B_j with FEBio's Voigt order
+        for i in 0..ne {
+            let (gxi, gyi, gzi) = (gr[i][0], gr[i][1], gr[i][2]);
+            for j in 0..ne {
+                let (gxj, gyj, gzj) = (gr[j][0], gr[j][1], gr[j][2]);
+                let mut dbl = [[0.0; 3]; 6];
+                for a in 0..6 {
+                    dbl[a][0] = dm[a][0] * gxj + dm[a][3] * gyj + dm[a][5] * gzj;
+                    dbl[a][1] = dm[a][1] * gyj + dm[a][3] * gxj + dm[a][4] * gzj;
+                    dbl[a][2] = dm[a][2] * gzj + dm[a][4] * gyj + dm[a][5] * gxj;
+                }
+                for col in 0..3 {
+                    ke[3 * i * m + 3 * j + col] +=
+                        (gxi * dbl[0][col] + gyi * dbl[3][col] + gzi * dbl[5][col]) * w;
+                    ke[(3 * i + 1) * m + 3 * j + col] +=
+                        (gyi * dbl[1][col] + gxi * dbl[3][col] + gzi * dbl[4][col]) * w;
+                    ke[(3 * i + 2) * m + 3 * j + col] +=
+                        (gzi * dbl[2][col] + gyi * dbl[4][col] + gxi * dbl[5][col]) * w;
+                }
+            }
+        }
+    }
+    ke
 }
 
 impl<'a> StaticSolver<'a> {
@@ -528,7 +731,7 @@ impl<'a> StaticSolver<'a> {
             }
             let mat = from_model(&m.materials[mk])?;
             let tr = ElementTraits::new(&b.kind);
-            let elems = (0..b.len())
+            let elems: Vec<Elem> = (0..b.len())
                 .map(|e| {
                     let conn = b.element(e).to_vec();
                     let x0: Vec<[f64; 3]> = conn.iter().map(|&a| m.nodes[a]).collect();
@@ -547,7 +750,14 @@ impl<'a> StaticSolver<'a> {
                     (conn, q, r0)
                 })
                 .collect();
-            blocks.push(Block { tr, mat, elems });
+            if tr.nodes > MAXN {
+                return Err(format!(
+                    "elements with {} nodes are not supported",
+                    tr.nodes
+                ));
+            }
+            let g0 = reference_gradients(&tr, &elems, &m.nodes);
+            blocks.push(Block { tr, mat, elems, g0 });
         }
         let springs = Springs::from_model(m, &lcs)?;
         let mut loads = Vec::new();
@@ -693,6 +903,12 @@ impl<'a> StaticSolver<'a> {
             ptr: Vec::new(),
             idx: Vec::new(),
             lin: LinSolver::new(nthreads.max(1)),
+            pool: rayon::ThreadPoolBuilder::new()
+                .num_threads(nthreads.max(1))
+                .build()
+                .map_err(|e| e.to_string())?,
+            nthreads: nthreads.max(1),
+            ecache: Vec::new(),
             v: Vec::new(),
             w: Vec::new(),
             nups: 0,
@@ -705,6 +921,7 @@ impl<'a> StaticSolver<'a> {
             time: 0.0,
             steps: Vec::new(),
             log: false,
+            prof: Profile::default(),
         };
         s.build_pattern()?;
         Ok(s)
@@ -797,7 +1014,49 @@ impl<'a> StaticSolver<'a> {
         }
         self.ptr = ptr;
         self.idx = idx;
+        self.build_position_cache();
         Ok(())
+    }
+
+    /// matrix positions of the stiffness entries of every element with only free dofs
+    /// and no rigid nodes, row-major over the element matrix (NO_POS: not stored);
+    /// other elements are assembled through `assemble_nodes`
+    fn build_position_cache(&mut self) {
+        let sym = self.ctrl.symmetric;
+        let mut cache = Vec::with_capacity(self.blocks.len());
+        for b in &self.blocks {
+            let bc: Vec<Vec<u32>> = b
+                .elems
+                .par_iter()
+                .map(|(conn, _, _)| {
+                    if conn.iter().any(|&a| self.rigid.node_body[a].is_some()) {
+                        return Vec::new();
+                    }
+                    let lm = self.eqs(conn);
+                    if lm.iter().any(|&e| e < -1) {
+                        return Vec::new();
+                    }
+                    let n = lm.len();
+                    let mut out = vec![NO_POS; n * n];
+                    for i in 0..n {
+                        if lm[i] < 0 {
+                            continue;
+                        }
+                        for j in 0..n {
+                            if lm[j] < 0 || (sym && lm[i] < lm[j]) {
+                                continue;
+                            }
+                            let (row, col) = (lm[i] as usize, lm[j] as usize);
+                            let (major, minor) = if sym { (col, row) } else { (row, col) };
+                            out[i * n + j] = self.pos_mm(major, minor) as u32;
+                        }
+                    }
+                    out
+                })
+                .collect();
+            cache.push(bc);
+        }
+        self.ecache = cache;
     }
 
     /// whether the pattern couples all equations of lm
@@ -824,6 +1083,96 @@ impl<'a> StaticSolver<'a> {
         true
     }
 
+    /// split vals / fd into `n` parts of about equal numbers of matrix entries
+    fn parts<'v>(&self, vals: &'v mut [f64], fd: &'v mut [f64], n: usize) -> Vec<Part<'v>> {
+        let nmaj = self.ptr.len() - 1;
+        let nnz = self.idx.len();
+        let mut bounds = vec![0usize];
+        for k in 1..n {
+            let target = nnz * k / n;
+            let m = self.ptr.partition_point(|&p| p < target).min(nmaj);
+            if m > *bounds.last().unwrap() {
+                bounds.push(m);
+            }
+        }
+        bounds.push(nmaj);
+        let mut out = Vec::new();
+        let (mut vals, mut fd) = (vals, fd);
+        for w in bounds.windows(2) {
+            let (lo, hi) = (w[0], w[1]);
+            let (v, vr) = vals.split_at_mut(self.ptr[hi] - self.ptr[lo]);
+            let (f, fr) = fd.split_at_mut(hi - lo);
+            vals = vr;
+            fd = fr;
+            out.push(Part {
+                lo,
+                hi,
+                off: self.ptr[lo],
+                vals: v,
+                fd: f,
+            });
+        }
+        out
+    }
+
+    /// the whole matrix as one part
+    fn whole<'v>(&self, vals: &'v mut [f64], fd: &'v mut [f64]) -> Part<'v> {
+        Part {
+            lo: 0,
+            hi: self.ptr.len() - 1,
+            off: 0,
+            vals,
+            fd,
+        }
+    }
+
+    /// vals[pos(row, col)] += v, if the part owns the entry
+    #[inline]
+    fn add_at(&self, p: &mut Part, row: usize, col: usize, v: f64) {
+        let (major, minor) = if self.ctrl.symmetric {
+            (col, row)
+        } else {
+            (row, col)
+        };
+        if major < p.lo || major >= p.hi {
+            return;
+        }
+        let k = self.pos_mm(major, minor);
+        p.vals[k - p.off] += v;
+    }
+
+    /// vals[pos(row, col)] = v, if the part owns the entry
+    #[inline]
+    fn set_at(&self, p: &mut Part, row: usize, col: usize, v: f64) {
+        let (major, minor) = if self.ctrl.symmetric {
+            (col, row)
+        } else {
+            (row, col)
+        };
+        if major < p.lo || major >= p.hi {
+            return;
+        }
+        let k = self.pos_mm(major, minor);
+        p.vals[k - p.off] = v;
+    }
+
+    /// fd[i] -= v, if the part owns row i
+    #[inline]
+    fn fd_sub(p: &mut Part, i: usize, v: f64) {
+        if i >= p.lo && i < p.hi {
+            p.fd[i - p.lo] -= v;
+        }
+    }
+
+    #[inline]
+    fn pos_mm(&self, major: usize, minor: usize) -> usize {
+        let s = &self.idx[self.ptr[major]..self.ptr[major + 1]];
+        self.ptr[major]
+            + s.binary_search(&minor)
+                .expect("entry outside the matrix pattern")
+    }
+
+    #[allow(dead_code)]
     fn pos(&self, row: usize, col: usize) -> usize {
         let (major, minor) = if self.ctrl.symmetric {
             (col, row)
@@ -910,6 +1259,7 @@ impl<'a> StaticSolver<'a> {
         if self.sliding.is_empty() && self.node_facet.is_empty() {
             return;
         }
+        let t0 = Instant::now();
         let x = self.positions();
         for c in &mut self.sliding {
             c.update(&x);
@@ -917,6 +1267,7 @@ impl<'a> StaticSolver<'a> {
         for c in &mut self.node_facet {
             c.update(&x);
         }
+        self.prof.update_contact += t0.elapsed().as_secs_f64();
     }
 
     /// contact forces at the current positions (releases points out of contact); also
@@ -1080,39 +1431,32 @@ impl<'a> StaticSolver<'a> {
     /// inverted elements
     fn residual(&mut self, t: f64) -> Result<Vec<f64>, StepError> {
         self.nrhs += 1;
+        let t0 = Instant::now();
         let x = self.positions();
         let mut r = vec![0.0; self.neq];
         for b in &self.blocks {
-            let ng = b.tr.gauss_points();
-            for (conn, q, r0) in &b.elems {
-                let x0: Vec<[f64; 3]> = conn.iter().map(|&a| self.m.nodes[a]).collect();
-                let xt: Vec<[f64; 3]> = conn.iter().map(|&a| x[a]).collect();
-                let mut fe = vec![[0.0; 3]; conn.len()];
-                for g in 0..ng {
-                    let f = b.tr.deformation_gradient(&x0, &xt, g);
-                    if det3(&f) <= 0.0 {
-                        return Err(StepError::NegativeJacobian);
-                    }
-                    let s = b.mat.stress(&f, &Point { q: *q, r0: r0[g] });
-                    let (grads, detj) = b.tr.gradients(&xt, g);
-                    if detj <= 0.0 {
-                        return Err(StepError::NegativeJacobian);
-                    }
-                    let w = detj * b.tr.weights[g];
-                    for (a, gx) in grads.iter().enumerate() {
-                        for i in 0..3 {
-                            fe[a][i] += (gx[0] * s[i][0] + gx[1] * s[i][1] + gx[2] * s[i][2]) * w;
-                        }
-                    }
-                }
+            let xr = &x;
+            let fes: Vec<Vec<[f64; 3]>> = self.pool.install(|| {
+                (0..b.elems.len())
+                    .into_par_iter()
+                    .map(|e| element_forces(b, e, xr))
+                    .collect::<Result<_, _>>()
+            })?;
+            let tsc = Instant::now();
+            for ((conn, _, _), fe) in b.elems.iter().zip(&fes) {
                 for (a, &na) in conn.iter().enumerate() {
                     self.add_nodal_force(&mut r, na, [-fe[a][0], -fe[a][1], -fe[a][2]], &x[na]);
                 }
             }
+            self.prof.res_scatter += tsc.elapsed().as_secs_f64();
         }
+        let t1 = Instant::now();
+        self.prof.res_elems += (t1 - t0).as_secs_f64();
         let mut fs = vec![[0.0; 3]; x.len()];
         self.springs.internal_forces(&self.m.nodes, &x, &mut fs);
         let fc = self.contact_forces(&x);
+        let t2 = Instant::now();
+        self.prof.res_contact += (t2 - t1).as_secs_f64();
         for a in 0..x.len() {
             if fc[a] != [0.0; 3] {
                 self.add_nodal_force(&mut r, a, fc[a], &x[a]);
@@ -1142,6 +1486,7 @@ impl<'a> StaticSolver<'a> {
                 }
             }
         }
+        self.prof.res_other += t2.elapsed().as_secs_f64();
         if r.iter().any(|v| v.is_nan()) {
             return Err(StepError::NaN);
         }
@@ -1150,7 +1495,7 @@ impl<'a> StaticSolver<'a> {
 
     /// assemble an element matrix with equations lm (FELinearSystem::Assemble); prescribed
     /// columns go to fd with the prescribed increments ui
-    fn assemble(&self, vals: &mut [f64], fd: &mut [f64], lm: &[i64], ke: &[Vec<f64>], ui: &[f64]) {
+    fn assemble(&self, p: &mut Part, lm: &[i64], ke: &[Vec<f64>], ui: &[f64]) {
         let n = lm.len();
         for i in 0..n {
             let ii = lm[i];
@@ -1163,7 +1508,7 @@ impl<'a> StaticSolver<'a> {
                     if self.ctrl.symmetric && ii < jj {
                         continue;
                     }
-                    vals[self.pos(ii as usize, jj as usize)] += ke[i][j];
+                    self.add_at(p, ii as usize, jj as usize, ke[i][j]);
                 }
             }
         }
@@ -1172,10 +1517,10 @@ impl<'a> StaticSolver<'a> {
             if jj >= 0 {
                 for i in 0..n {
                     if lm[i] >= 0 {
-                        fd[lm[i] as usize] -= ke[i][j] * ui[jj as usize];
+                        Self::fd_sub(p, lm[i] as usize, ke[i][j] * ui[jj as usize]);
                     }
                 }
-                vals[self.pos(jj as usize, jj as usize)] = 1.0;
+                self.set_at(p, jj as usize, jj as usize, 1.0);
             }
         }
     }
@@ -1185,29 +1530,28 @@ impl<'a> StaticSolver<'a> {
     /// (FERigidSolver::RigidStiffnessSolid)
     fn assemble_nodes(
         &self,
-        vals: &mut [f64],
-        fd: &mut [f64],
+        p: &mut Part,
         nodes: &[usize],
         ke: &[Vec<f64>],
         ui: &[f64],
         x: &[[f64; 3]],
     ) {
         let lm = self.eqs(nodes);
-        self.assemble(vals, fd, &lm, ke, ui);
+        self.assemble(p, &lm, ke, ui);
         if nodes.iter().all(|&a| self.rigid.node_body[a].is_none()) {
             return;
         }
         let sym = self.ctrl.symmetric;
         // FEBio's symmetric add keeps the entry with i <= j (stored transposed)
-        let add = |vals: &mut [f64], i: i64, j: i64, v: f64| {
+        let add = |p: &mut Part, i: i64, j: i64, v: f64| {
             if i >= 0 && j >= 0 {
                 if sym {
                     if i > j {
                         return;
                     }
-                    vals[self.pos(j as usize, i as usize)] += v;
+                    self.add_at(p, j as usize, i as usize, v);
                 } else {
-                    vals[self.pos(i as usize, j as usize)] += v;
+                    self.add_at(p, i as usize, j as usize, v);
                 }
             }
         };
@@ -1253,10 +1597,10 @@ impl<'a> StaticSolver<'a> {
                         let (lmi, lmj) = (self.rlm[bi], self.rlm[bj]);
                         for r in 0..3 {
                             for c in 0..3 {
-                                add(vals, lmi[r], lmj[c], k[r][c]);
-                                add(vals, lmi[r], lmj[3 + c], -krq[r][c]);
-                                add(vals, lmi[3 + r], lmj[c], kqr[r][c]);
-                                add(vals, lmi[3 + r], lmj[3 + c], -kqq[r][c]);
+                                add(p, lmi[r], lmj[c], k[r][c]);
+                                add(p, lmi[r], lmj[3 + c], -krq[r][c]);
+                                add(p, lmi[3 + r], lmj[c], kqr[r][c]);
+                                add(p, lmi[3 + r], lmj[3 + c], -kqq[r][c]);
                             }
                         }
                     }
@@ -1268,8 +1612,8 @@ impl<'a> StaticSolver<'a> {
                         for r in 0..3 {
                             let ii = lm[3 * i + r];
                             for c in 0..3 {
-                                add(vals, ii, lmj[c], k[r][c]);
-                                add(vals, ii, lmj[3 + c], -krq[r][c]);
+                                add(p, ii, lmj[c], k[r][c]);
+                                add(p, ii, lmj[3 + c], -krq[r][c]);
                             }
                         }
                     }
@@ -1283,15 +1627,15 @@ impl<'a> StaticSolver<'a> {
                             let jj = lm[3 * j + c];
                             for r in 0..3 {
                                 if jj >= 0 {
-                                    add(vals, lmi[r], jj, k[r][c]);
-                                    add(vals, lmi[3 + r], jj, kqr[r][c]);
+                                    add(p, lmi[r], jj, k[r][c]);
+                                    add(p, lmi[3 + r], jj, kqr[r][c]);
                                 } else if jj < -1 {
                                     let u = ui[(-jj - 2) as usize];
                                     if lmi[r] >= 0 {
-                                        fd[lmi[r] as usize] -= k[r][c] * u;
+                                        Self::fd_sub(p, lmi[r] as usize, k[r][c] * u);
                                     }
                                     if lmi[3 + r] >= 0 {
-                                        fd[lmi[3 + r] as usize] -= kqr[r][c] * u;
+                                        Self::fd_sub(p, lmi[3 + r] as usize, kqr[r][c] * u);
                                     }
                                 }
                             }
@@ -1309,6 +1653,7 @@ impl<'a> StaticSolver<'a> {
         if self.nref >= self.ctrl.max_refs {
             return Err(StepError::MaxReformations);
         }
+        let t0 = Instant::now();
         let x = self.positions();
         let mut cms: Vec<ContactMatrix> = Vec::new();
         for c in &mut self.sliding {
@@ -1328,69 +1673,63 @@ impl<'a> StaticSolver<'a> {
         if grow {
             self.build_pattern().map_err(StepError::Linear)?;
         }
+        let t1 = Instant::now();
+        self.prof.ref_contact += (t1 - t0).as_secs_f64();
         let mut vals = vec![0.0; self.idx.len()];
         let mut fd = vec![0.0; self.neq];
-        for b in &self.blocks {
-            let ng = b.tr.gauss_points();
-            for (conn, q, r0) in &b.elems {
-                let x0: Vec<[f64; 3]> = conn.iter().map(|&a| self.m.nodes[a]).collect();
-                let xt: Vec<[f64; 3]> = conn.iter().map(|&a| x[a]).collect();
-                let ne = conn.len();
-                let mut ke = vec![vec![0.0; 3 * ne]; 3 * ne];
-                for g in 0..ng {
-                    let f = b.tr.deformation_gradient(&x0, &xt, g);
-                    let pt = Point { q: *q, r0: r0[g] };
-                    let s = b.mat.stress(&f, &pt);
-                    let c = b.mat.tangent(&f, &pt);
-                    let (gr, detj) = b.tr.gradients(&xt, g);
-                    let w = detj * b.tr.weights[g];
-                    // geometric stiffness
-                    for i in 0..ne {
-                        for j in 0..ne {
-                            let mut sg = 0.0;
-                            for k in 0..3 {
-                                for l in 0..3 {
-                                    sg += gr[i][k] * s[k][l] * gr[j][l];
+        {
+            // element matrices are computed in parallel, chunk by chunk, and assembled in
+            // element order by threads that own disjoint column ranges
+            const CHUNK: usize = 1024;
+            let xr = &x;
+            let mut parts = self.parts(&mut vals, &mut fd, self.nthreads);
+            let (mut tcomp, mut tscat) = (0.0, 0.0);
+            for (b, bc) in self.blocks.iter().zip(&self.ecache) {
+                let ne = b.elems.len();
+                for c0 in (0..ne).step_by(CHUNK) {
+                    let c1 = (c0 + CHUNK).min(ne);
+                    let tc = Instant::now();
+                    let kes: Vec<Vec<f64>> = self.pool.install(|| {
+                        (c0..c1)
+                            .into_par_iter()
+                            .map(|e| element_stiffness(b, e, xr))
+                            .collect()
+                    });
+                    let ts = Instant::now();
+                    let me = &*self;
+                    self.pool.install(|| {
+                        parts.par_iter_mut().for_each(|p| {
+                            let len = p.vals.len();
+                            for (e, ke) in (c0..c1).zip(&kes) {
+                                let pc = &bc[e];
+                                if pc.is_empty() {
+                                    let m = (ke.len() as f64).sqrt() as usize;
+                                    let rows: Vec<Vec<f64>> =
+                                        ke.chunks(m).map(|r| r.to_vec()).collect();
+                                    me.assemble_nodes(p, &b.elems[e].0, &rows, ui, xr);
+                                    continue;
+                                }
+                                for (&q, &v) in pc.iter().zip(ke) {
+                                    if q != NO_POS {
+                                        let rel = (q as usize).wrapping_sub(p.off);
+                                        if rel < len {
+                                            p.vals[rel] += v;
+                                        }
+                                    }
                                 }
                             }
-                            let kab = sg * w;
-                            for d in 0..3 {
-                                ke[3 * i + d][3 * j + d] += kab;
-                            }
-                        }
-                    }
-                    // material stiffness: B_i^T D B_j with FEBio's Voigt order
-                    let vp = [(0, 0), (1, 1), (2, 2), (0, 1), (1, 2), (0, 2)];
-                    let mut dm = [[0.0; 6]; 6];
-                    for a in 0..6 {
-                        for bb in 0..6 {
-                            dm[a][bb] = c[vp[a].0][vp[a].1][vp[bb].0][vp[bb].1];
-                        }
-                    }
-                    for i in 0..ne {
-                        let (gxi, gyi, gzi) = (gr[i][0], gr[i][1], gr[i][2]);
-                        for j in 0..ne {
-                            let (gxj, gyj, gzj) = (gr[j][0], gr[j][1], gr[j][2]);
-                            let mut dbl = [[0.0; 3]; 6];
-                            for a in 0..6 {
-                                dbl[a][0] = dm[a][0] * gxj + dm[a][3] * gyj + dm[a][5] * gzj;
-                                dbl[a][1] = dm[a][1] * gyj + dm[a][3] * gxj + dm[a][4] * gzj;
-                                dbl[a][2] = dm[a][2] * gzj + dm[a][4] * gyj + dm[a][5] * gxj;
-                            }
-                            for col in 0..3 {
-                                ke[3 * i][3 * j + col] +=
-                                    (gxi * dbl[0][col] + gyi * dbl[3][col] + gzi * dbl[5][col]) * w;
-                                ke[3 * i + 1][3 * j + col] +=
-                                    (gyi * dbl[1][col] + gxi * dbl[3][col] + gzi * dbl[4][col]) * w;
-                                ke[3 * i + 2][3 * j + col] +=
-                                    (gzi * dbl[2][col] + gyi * dbl[4][col] + gxi * dbl[5][col]) * w;
-                            }
-                        }
-                    }
+                        })
+                    });
+                    tcomp += (ts - tc).as_secs_f64();
+                    tscat += ts.elapsed().as_secs_f64();
                 }
-                self.assemble_nodes(&mut vals, &mut fd, conn, &ke, ui, &x);
             }
+            self.prof.ref_elem_compute += tcomp;
+            self.prof.ref_elem_scatter += tscat;
         }
+        let t2 = Instant::now();
+        self.prof.ref_elems += (t2 - t1).as_secs_f64();
+        let mut whole = self.whole(&mut vals, &mut fd);
         // springs: [A -A; -A A]
         for &(a, b, k) in &self.springs.springs {
             let dx0 = [
@@ -1409,7 +1748,7 @@ impl<'a> StaticSolver<'a> {
                     ke[3 + i][3 + j] = am[i][j];
                 }
             }
-            self.assemble_nodes(&mut vals, &mut fd, &[a, b], &ke, ui, &x);
+            self.assemble_nodes(&mut whole, &[a, b], &ke, ui, &x);
         }
         // pressure loads
         for (l, trs) in &self.loads {
@@ -1431,13 +1770,16 @@ impl<'a> StaticSolver<'a> {
                         }
                     }
                 }
-                self.assemble_nodes(&mut vals, &mut fd, f, &ke, ui, &x);
+                self.assemble_nodes(&mut whole, f, &ke, ui, &x);
             }
         }
         for (nodes, ke) in &cms {
-            self.assemble_nodes(&mut vals, &mut fd, nodes, ke, ui, &x);
+            self.assemble_nodes(&mut whole, nodes, ke, ui, &x);
         }
+        let t3 = Instant::now();
+        self.prof.ref_other += (t3 - t2).as_secs_f64();
         self.lin.factor(&vals).map_err(StepError::Linear)?;
+        self.prof.factor += t3.elapsed().as_secs_f64();
         self.fd = fd;
         self.nref += 1;
         self.ntotref += 1;
@@ -1447,6 +1789,13 @@ impl<'a> StaticSolver<'a> {
 
     /// BFGSSolver::SolveEquations
     fn bfgs_solve(&mut self, b: &[f64]) -> Result<Vec<f64>, StepError> {
+        let t0 = Instant::now();
+        let r = self.bfgs_solve_inner(b);
+        self.prof.solve += t0.elapsed().as_secs_f64();
+        r
+    }
+
+    fn bfgs_solve_inner(&mut self, b: &[f64]) -> Result<Vec<f64>, StepError> {
         let mut tmp = b.to_vec();
         let bufsize = self.ctrl.max_ups.max(1);
         let nups = self.nups.min(bufsize);

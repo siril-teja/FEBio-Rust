@@ -71,6 +71,11 @@ fn main() {
         s.neq,
         s.steps.len()
     );
+    let p = &s.prof;
+    println!(
+        "profile res_elems {:.2} (scatter {:.2}) res_contact {:.2} res_other {:.2} update_contact {:.2} ref_contact {:.2} ref_elems {:.2} (compute {:.2} scatter {:.2}) ref_other {:.2} factor {:.2} solve {:.2}",
+        p.res_elems, p.res_scatter, p.res_contact, p.res_other, p.update_contact, p.ref_contact, p.ref_elems, p.ref_elem_compute, p.ref_elem_scatter, p.ref_other, p.factor, p.solve
+    );
     if let Some(out) = pos.get(1) {
         let mut f = std::io::BufWriter::new(std::fs::File::create(out).unwrap());
         for (k, u) in s.u.iter().enumerate() {
