@@ -94,7 +94,7 @@ Status: ✅ done · 🔄 in progress · ⬜ planned
 
 | # | Item | Status |
 |---|---|---|
-| 5.1 | SIMD and batched element kernels | ⬜ |
+| 5.1 | SIMD and batched element kernels (Rust solver: deterministic parallel element loops, fused stress–tangent, cached reference gradients, flat kernels ✅; explicit SIMD across elements open — libm `exp`/`powf` must stay bit-identical) | 🟡 |
 | 5.2 | NUMA-aware memory and thread placement | ⬜ |
 | 5.3 | Parallel load cases and parameter sweeps from Python | ✅ |
 | 5.4 | Rust core becomes the default; C++ kept as reference only | ⬜ |
