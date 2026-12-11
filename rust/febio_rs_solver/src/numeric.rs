@@ -53,6 +53,11 @@ pub struct FactorOptions {
 }
 
 /// FRS_PROFILE=1 prints per-phase / per-supernode timings (read once)
+/// column-block width of the descendant updates. Fixed (not derived from the thread count):
+/// the serial and the parallel paths then issue identical gemms, and the row range of each
+/// block can start at its first column (the upper part of the update is never computed).
+const UPD_BW: usize = 64;
+
 fn profiling() -> bool {
     static P: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *P.get_or_init(|| std::env::var_os("FRS_PROFILE").is_some())
@@ -307,13 +312,14 @@ impl<'a> Ctx<'a> {
                 continue;
             }
             let len1 = hi - lo;
-            // rows always start at r0 (not at the block's first column lo): the gemm below then
-            // has the same row alignment however the target columns are split into blocks
-            let nrow = pd.len() - r0;
+            // only the lower trapezoid is needed: rows start at the block's first column lo.
+            // The block split is fixed (UPD_BW, independent of the thread count), so every
+            // gemm has the same shape however many threads run.
+            let nrow = pd.len() - lo;
             let ld = unsafe { panel_ref(base.0, sym.val_ptr[dsn], md, kd) };
             let dd = unsafe { std::slice::from_raw_parts(self.dp.0.add(sym.sn_begin[dsn]), kd) };
             let ld1 = ld.subrows(kd + lo, len1);
-            let ldr = ld.subrows(kd + r0, nrow);
+            let ldr = ld.subrows(kd + lo, nrow);
             // T = Ld1 * D   (len1 x kd)
             t.clear();
             t.resize(len1 * kd, 0.0);
@@ -326,10 +332,7 @@ impl<'a> Ctx<'a> {
                 }
             }
             let tm = MatRef::from_column_major_slice(t, len1, kd);
-            // C = L_d[rows r0..] * T^T  (nrow x len1). One plain gemm: every entry is produced by
-            // the same kernel with the same alignment no matter how the target columns are
-            // split, which keeps the factorization bitwise independent of the thread count.
-            // Only the lower trapezoid (rows >= the target column) is used.
+            // C = L_d[rows lo..] * T^T  (nrow x len1); only its lower trapezoid is used
             cbuf.clear();
             cbuf.resize(nrow * len1, 0.0);
             {
@@ -337,13 +340,12 @@ impl<'a> Ctx<'a> {
                 matmul(cm, Accum::Replace, ldr, tm.transpose(), 1.0, par);
             }
             // scatter-subtract into the panel of s
-            let prow = &pd[r0..];
-            let off = lo - r0;
+            let prow = &pd[lo..];
             for cc in 0..len1 {
-                let tcol = prow[off + cc] - b;
+                let tcol = prow[cc] - b;
                 let dst = &mut raw[tcol * m..(tcol + 1) * m];
                 let src = &cbuf[cc * nrow..(cc + 1) * nrow];
-                for rr in (off + cc)..nrow {
+                for rr in cc..nrow {
                     let tr = map[prow[rr]] as usize;
                     dst[tr] -= src[rr];
                 }
@@ -422,8 +424,8 @@ impl<'a> Ctx<'a> {
                 for (r, &row) in pat.iter().enumerate() {
                     map[row] = (k + r) as u32;
                 }
-                let bw = 32usize.max(k / (8 * self.opt.nthreads)).min(256);
-                let nb = (k + bw - 1) / bw;
+                let bw = UPD_BW;
+                let nb = k.div_ceil(bw);
                 use rayon::prelude::*;
                 let map = &map;
                 (0..nb).into_par_iter().for_each(|blk| {
@@ -446,7 +448,9 @@ impl<'a> Ctx<'a> {
                         ws.map[row] = (k + r) as u32;
                     }
                     let Workspace { map, t, c } = ws;
-                    self.apply_updates(s, 0, k, map, t, c, Par::Seq);
+                    for c0 in (0..k).step_by(UPD_BW) {
+                        self.apply_updates(s, c0, (c0 + UPD_BW).min(k), map, t, c, Par::Seq);
+                    }
                 });
             }
         }
