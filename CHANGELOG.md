@@ -12,6 +12,17 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [1.17.1] - 2026-12-12
+
+### Fixed
+- **Rust LU: a supernode could be factored twice, making results depend on timing.** This affects non-symmetric systems (`<symmetric_stiffness>0</symmetric_stiffness>`, non-symmetric contact).
+  - **Cause:** the task graph of the parallel LU factorization spawned the top supernodes without children while reading the live dependency counters. A task finishing early could bring a counter to zero, so that node was spawned both by the task and by the start-up loop. It then ran twice and released its parent too early. The parent read an unfinished child panel: zeros in a fresh factorization, stale values when buffers were reused.
+  - **Effect:** a wrong factor, about once in 40 factorizations at 4 threads on a 54-equation test system. The caller's residual check usually caught it and fell back to partial pivoting, so solutions stayed correct but were not bitwise reproducible.
+  - **Fix:** the initially ready supernodes are collected before any task starts.
+  - **Check:** 200 solves of the non-symmetric cube model are bitwise identical at 1, 2, 3, 4 and 8 threads (before: 4 different results in 8 runs at 4 threads).
+  - `controls_and_determinism` now repeats the solve 10 times at 2, 3, 4 and 8 threads.
+- The LDLᵀ path (symmetric systems, including all spine models) uses a two-phase schedule and was not affected.
+
 ## [1.17.0] - 2026-12-12
 
 ### Added

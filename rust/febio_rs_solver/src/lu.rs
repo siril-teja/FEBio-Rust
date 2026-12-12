@@ -478,6 +478,15 @@ where
         }
         return;
     }
+    // top supernodes without children (rare) are ready at once. Collect them before any
+    // task starts: a running task can bring another counter to zero, and that node is
+    // then spawned by the task, so it must not be spawned here as well.
+    let ready: Vec<usize> = top
+        .iter()
+        .zip(&pending)
+        .filter(|(_, &p)| p == 0)
+        .map(|(&s, _)| s)
+        .collect();
     let pending: Vec<AtomicU32> = pending.into_iter().map(AtomicU32::new).collect();
     // finishing a node may make its parent ready
     fn done<'s, FT: Fn(usize) + Sync>(
@@ -502,14 +511,11 @@ where
     }
     let (slot, pending, topf, sub) = (&slot, &pending, &topf, &sub);
     rayon::scope(|sc| {
-        // top supernodes without children (rare) are ready at once
-        for (q, &s) in top.iter().enumerate() {
-            if pending[q].load(AO::Acquire) == 0 {
-                sc.spawn(move |sc| {
-                    topf(s);
-                    done(sc, sym, slot, pending, topf, s);
-                });
-            }
+        for &s in &ready {
+            sc.spawn(move |sc| {
+                topf(s);
+                done(sc, sym, slot, pending, topf, s);
+            });
         }
         for &r in subtrees {
             sc.spawn(move |sc| {
