@@ -152,6 +152,12 @@ class TestCore(unittest.TestCase):
                 self.assertEqual(f.readline().strip(), "# vtk DataFile Version 3.0")
             with self.assertRaises(ValueError):
                 v.plot()
+            z = core.solve(feb, threads=2, workdir=os.path.join(d, "z"), plot_format="vtk.gz", check=True)
+            self.assertEqual(z.plot_format, "vtk.gz")
+            import gzip
+            with gzip.open(os.path.join(d, "z", os.path.basename(stem) + ".2.vtk.gz"), "rt") as f, \
+                    open(stem + ".2.vtk") as g:
+                self.assertEqual(f.read(), g.read())
             n = core.solve(feb, threads=2, workdir=os.path.join(d, "n"), plot=False, check=True)
             self.assertEqual(glob.glob(os.path.join(d, "n", "*.xplt")) + glob.glob(os.path.join(d, "n", "*.vtk")), [])
             self.assertTrue(np.array_equal(v.u, n.u))

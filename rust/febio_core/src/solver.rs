@@ -2496,6 +2496,12 @@ impl<'a> StaticSolver<'a> {
         if self.logging() {
             self.note_summary(r.is_ok(), t0.elapsed().as_secs_f64());
         }
+        // plot files written in the background are complete when solve returns
+        if let Some(o) = self.output.as_mut() {
+            if let Err(e) = o.flush_plot() {
+                eprintln!("warning: plot file: {e}");
+            }
+        }
         r
     }
 

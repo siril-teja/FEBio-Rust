@@ -77,11 +77,12 @@ cd rust/febio_core && cargo build --release --bin febio-rs
 ./target/release/febio-rs -i model.feb -threads 8     # model.log + model.xplt (FEBio Studio)
 ./target/release/febio-rs -i model.feb -plot-format vtk   # ASCII model.N.vtk + model.vtk.series (ParaView);
                                                           # contact surfaces in model.surface.N.vtk
+./target/release/febio-rs -i model.feb -plot-format vtk.gz  # the same, gzipped (~2.6x smaller); gunzip for ParaView
 ./target/release/febio-rs -i model.feb -plot-format none  # text log only (batch runs)
 ./target/release/febio-rs -i model.feb -qoi none          # no QoI record (default: model.qoi.csv)
 ```
 
-All inputs, logs and (with `-plot-format vtk`) results are plain text. `.xplt` is FEBio's binary plot format, kept for FEBio Studio; `<plot_stride>` / `<plot_level>` in the model limit how many states are written. Every run also writes `model.qoi.csv`: ROM, IDP and facet force after each converged step, with the iteration counts, the release, the input's SHA-256, equations and threads as `#` header lines, so batch results stay traceable without plot files. Rows do not depend on the thread count. See [ROADMAP Phase 6](ROADMAP.md) for disk and memory figures.
+All inputs, logs and (with `-plot-format vtk`, or `vtk.gz` after `gunzip`) results are plain text. Stress is written as 6 components (xx yy zz xy yz xz). `.xplt` is FEBio's binary plot format, kept for FEBio Studio; `<plot_stride>` / `<plot_level>` in the model limit how many states are written. Every run also writes `model.qoi.csv`: ROM, IDP and facet force after each converged step, with the iteration counts, the release, the input's SHA-256, equations and threads as `#` header lines, so batch results stay traceable without plot files. Rows do not depend on the thread count. See [ROADMAP Phase 6](ROADMAP.md) for disk and memory figures.
 
 From Python, `febio_rs.run` uses the core by default. It falls back to `febio4` when a model needs a feature the core lacks (the core refuses such models rather than ignoring the feature):
 

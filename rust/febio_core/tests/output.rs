@@ -225,22 +225,38 @@ fn vtk_plot_with_stride() {
             .collect();
         assert_eq!(got, uk.map(|x| x as f32));
     }
-    // uniform stress: every cell's tensor is symmetric with the same sigma_zz
-    let s0 = at("TENSORS stress float");
+    // uniform stress, 6 components xx yy zz xy yz xz: every cell has the same sigma_zz
+    let s0 = at("FIELD FieldData 1") + 1;
+    assert_eq!(lines[s0 - 1], "stress 6 8 float");
     let szz: Vec<f32> = (0..8)
         .map(|e| {
-            lines[s0 + 4 * e + 2]
-                .split(' ')
-                .nth(2)
-                .unwrap()
-                .parse()
-                .unwrap()
+            let c: Vec<&str> = lines[s0 + e].split(' ').collect();
+            assert_eq!(c.len(), 6);
+            c[2].parse().unwrap()
         })
         .collect();
     assert!(szz
         .iter()
         .all(|&x| (x - szz[0]).abs() < 1e-5 * szz[0].abs()));
     assert!(szz[0] > 0.0);
+    // vtk.gz: the same files, gzip-compressed
+    let gzdir = dir.join("gz");
+    std::fs::create_dir_all(&gzdir).unwrap();
+    let mut g = StaticSolver::new(&m, 2).unwrap();
+    g.output = Some(Box::new(
+        Output::with_format(&m, Some(&gzdir.join("c.vtk")), PlotFormat::VtkGz, None).unwrap(),
+    ));
+    g.solve().unwrap();
+    let mut text = String::new();
+    std::io::Read::read_to_string(
+        &mut flate2::read::GzDecoder::new(std::fs::File::open(gzdir.join("c.2.vtk.gz")).unwrap()),
+        &mut text,
+    )
+    .unwrap();
+    assert_eq!(text, v);
+    // the series lists the plain names: ParaView reads the files after `gunzip`
+    let series = std::fs::read_to_string(gzdir.join("c.vtk.series")).unwrap();
+    assert!(series.contains("\"c.2.vtk\"") && !series.contains(".gz"));
 }
 
 /// contact surfaces in the VTK output (ROADMAP 6.5): their own grid per state

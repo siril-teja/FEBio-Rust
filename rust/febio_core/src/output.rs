@@ -83,6 +83,8 @@ pub enum PlotFormat {
     Xplt,
     /// legacy ASCII VTK, one `stem.N.vtk` per state plus `stem.vtk.series`
     Vtk,
+    /// as `Vtk`, gzip-compressed (`stem.N.vtk.gz`; text after `zcat`)
+    VtkGz,
 }
 
 impl PlotFormat {
@@ -91,7 +93,10 @@ impl PlotFormat {
         match s.trim().to_ascii_lowercase().as_str() {
             "xplt" | "febio" => Ok(PlotFormat::Xplt),
             "vtk" => Ok(PlotFormat::Vtk),
-            o => Err(format!("plot format '{o}' not supported (xplt, vtk)")),
+            "vtk.gz" | "vtkgz" => Ok(PlotFormat::VtkGz),
+            o => Err(format!(
+                "plot format '{o}' not supported (xplt, vtk, vtk.gz)"
+            )),
         }
     }
     /// the model's `<plotfile type>` (default: xplt)
@@ -165,7 +170,8 @@ impl Output {
         let log_level = level("output_level")?;
         let plot = match (plot, format) {
             (Some(p), PlotFormat::Xplt) => Some(PlotWriter::Xplt(Plot::new(m, p)?)),
-            (Some(p), PlotFormat::Vtk) => Some(PlotWriter::Vtk(Vtk::new(m, p)?)),
+            (Some(p), PlotFormat::Vtk) => Some(PlotWriter::Vtk(Vtk::new(m, p, false)?)),
+            (Some(p), PlotFormat::VtkGz) => Some(PlotWriter::Vtk(Vtk::new(m, p, true)?)),
             (None, _) => None,
         };
         let log = match log {
@@ -207,6 +213,21 @@ impl Output {
     }
 
     /// end the QoI record with the run's status and wall time
+    /// wait until every plot file written in the background is on disk
+    pub fn flush_plot(&mut self) -> Result<(), String> {
+        if let Some(PlotWriter::Vtk(v)) = self.plot.as_mut() {
+            // dropping the sink joins its thread; errors are reported here
+            let old = std::mem::replace(&mut v.sink, VtkSink::new());
+            let err = old.err.clone();
+            drop(old);
+            let e = err.lock().unwrap().take();
+            if let Some(e) = e {
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
     pub fn finish_record(&mut self, status: &str, wall_s: f64) -> Result<(), String> {
         match self.record.as_mut() {
             Some(r) => r
@@ -1648,6 +1669,112 @@ fn vtk_cell_type(k: &ElemType) -> Result<u8, String> {
     })
 }
 
+/// A VTK state file, built in memory and handed to the [`VtkSink`] when finished.
+struct VtkFile {
+    buf: Vec<u8>,
+    path: String,
+    gz: bool,
+}
+
+impl VtkFile {
+    /// `path` plus `.gz` when compressed; returns the file and the name the series lists:
+    /// always the plain `.vtk` name, which is what ParaView opens (after `gunzip`)
+    fn create(path: &str, gz: bool) -> std::io::Result<(VtkFile, String)> {
+        let name = Path::new(path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let path = if gz {
+            format!("{path}.gz")
+        } else {
+            path.to_string()
+        };
+        Ok((
+            VtkFile {
+                buf: Vec::with_capacity(1 << 20),
+                path,
+                gz,
+            },
+            name,
+        ))
+    }
+
+    fn finish(self, sink: &VtkSink) -> std::io::Result<()> {
+        sink.send(self)
+    }
+}
+
+impl Write for VtkFile {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Writes (and compresses) finished VTK files on a background thread, so the solver does
+/// not wait for the disk or for gzip. At most two files wait in the queue; dropping the
+/// sink writes everything still queued.
+struct VtkSink {
+    tx: Option<std::sync::mpsc::SyncSender<VtkFile>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    err: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl VtkSink {
+    fn new() -> VtkSink {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<VtkFile>(2);
+        let err = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let e = err.clone();
+        let thread = std::thread::spawn(move || {
+            for f in rx {
+                let r = (|| -> std::io::Result<()> {
+                    let out = BufWriter::new(File::create(&f.path)?);
+                    if f.gz {
+                        let mut g = flate2::write::GzEncoder::new(out, flate2::Compression::fast());
+                        g.write_all(&f.buf)?;
+                        g.finish()?.flush()
+                    } else {
+                        let mut out = out;
+                        out.write_all(&f.buf)?;
+                        out.flush()
+                    }
+                })();
+                if let Err(x) = r {
+                    e.lock().unwrap().get_or_insert(format!("{}: {x}", f.path));
+                }
+            }
+        });
+        VtkSink {
+            tx: Some(tx),
+            thread: Some(thread),
+            err,
+        }
+    }
+
+    fn send(&self, f: VtkFile) -> std::io::Result<()> {
+        if let Some(e) = self.err.lock().unwrap().clone() {
+            return Err(std::io::Error::other(e));
+        }
+        self.tx
+            .as_ref()
+            .expect("open sink")
+            .send(f)
+            .map_err(|_| std::io::Error::other("VTK writer thread stopped"))
+    }
+}
+
+impl Drop for VtkSink {
+    fn drop(&mut self) {
+        self.tx = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 /// VTK cell type of a surface facet
 fn vtk_facet_type(k: &ElemType) -> Option<u8> {
     Some(match k {
@@ -1743,6 +1870,8 @@ impl VtkSurfaces {
         s: &StaticSolver,
         stem: &Path,
         vars: &[(Var, String)],
+        gz: bool,
+        sink: &VtkSink,
     ) -> std::io::Result<()> {
         let x = s.positions();
         let data: Vec<SurfaceData> = self
@@ -1751,8 +1880,7 @@ impl VtkSurfaces {
             .map(|n| contact_surface(s, n, &x).expect("contact surface"))
             .collect();
         let n = self.series.len();
-        let path = std::path::PathBuf::from(format!("{}.surface.{n}.vtk", stem.display()));
-        let mut f = BufWriter::new(File::create(&path)?);
+        let (mut f, name) = VtkFile::create(&format!("{}.surface.{n}.vtk", stem.display()), gz)?;
         writeln!(f, "# vtk DataFile Version 3.0")?;
         writeln!(f, "time {}", s.time)?;
         writeln!(f, "ASCII")?;
@@ -1797,11 +1925,7 @@ impl VtkSurfaces {
                 }
             }
         }
-        f.flush()?;
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        f.finish(sink)?;
         self.series.push((name, s.time));
         write_series(
             &format!("{}.surface.vtk.series", stem.display()),
@@ -1845,10 +1969,14 @@ struct Vtk {
     svars: Vec<(Var, String)>,
     /// None until the first state; Some(None): no contact surfaces
     surfaces: Option<Option<VtkSurfaces>>,
+    /// gzip every file
+    gz: bool,
+    /// background file writer (declared last: dropped after everything else)
+    sink: VtkSink,
 }
 
 impl Vtk {
-    fn new(m: &Model, path: &Path) -> Result<Vtk, String> {
+    fn new(m: &Model, path: &Path, gz: bool) -> Result<Vtk, String> {
         let stem = path.with_extension("");
         let svars: Vec<(Var, String)> = plot_vars(m)
             .into_iter()
@@ -1916,6 +2044,8 @@ impl Vtk {
             series: Vec::new(),
             svars,
             surfaces: None,
+            gz,
+            sink: VtkSink::new(),
         })
     }
 
@@ -1926,8 +2056,7 @@ impl Vtk {
     fn write_state(&mut self, s: &StaticSolver) -> std::io::Result<()> {
         let m = s.m;
         let n = self.series.len();
-        let path = std::path::PathBuf::from(format!("{}.{n}.vtk", self.stem.display()));
-        let mut f = BufWriter::new(File::create(&path)?);
+        let (mut f, name) = VtkFile::create(&format!("{}.{n}.vtk", self.stem.display()), self.gz)?;
         writeln!(f, "# vtk DataFile Version 3.0")?;
         writeln!(f, "time {}", s.time)?;
         writeln!(f, "ASCII")?;
@@ -2006,7 +2135,13 @@ impl Vtk {
                 .collect();
             for (v, name) in elem {
                 match v {
-                    Var::Stress => writeln!(f, "TENSORS {} float", vtk_name(name))?,
+                    // symmetric: 6 components xx yy zz xy yz xz (VTK's symmetric-tensor order)
+                    Var::Stress => writeln!(
+                        f,
+                        "FIELD FieldData 1\n{} 6 {} float",
+                        vtk_name(name),
+                        self.nelems
+                    )?,
                     _ => writeln!(f, "SCALARS {} float\nLOOKUP_TABLE default", vtk_name(name))?,
                 }
                 for (k, d) in self.domains.iter().enumerate() {
@@ -2021,11 +2156,11 @@ impl Vtk {
                         };
                         let c = sg.map(|x| x as f32);
                         match v {
-                            // FEBio's MAT3FS order xx yy zz xy yz xz, as a full 3x3 tensor
+                            // FEBio's MAT3FS order xx yy zz xy yz xz
                             Var::Stress => writeln!(
                                 f,
-                                "{} {} {}\n{} {} {}\n{} {} {}\n",
-                                c[0], c[3], c[5], c[3], c[1], c[4], c[5], c[4], c[2]
+                                "{} {} {} {} {} {}",
+                                c[0], c[1], c[2], c[3], c[4], c[5]
                             )?,
                             _ => writeln!(f, "{}", j as f32)?,
                         }
@@ -2034,23 +2169,19 @@ impl Vtk {
                 // springs: zero, as FEBio pads domains without the variable
                 for _ in 0..nspring {
                     match v {
-                        Var::Stress => writeln!(f, "0 0 0\n0 0 0\n0 0 0\n")?,
+                        Var::Stress => writeln!(f, "0 0 0 0 0 0")?,
                         _ => writeln!(f, "0")?,
                     }
                 }
             }
         }
-        f.flush()?;
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        f.finish(&self.sink)?;
         self.series.push((name, s.time));
         write_series(&format!("{}.vtk.series", self.stem.display()), &self.series)?;
         if !self.svars.is_empty() {
             let surf = self.surfaces.get_or_insert_with(|| VtkSurfaces::new(s));
             if let Some(surf) = surf {
-                surf.write_state(s, &self.stem, &self.svars)?;
+                surf.write_state(s, &self.stem, &self.svars, self.gz, &self.sink)?;
             }
         }
         Ok(())

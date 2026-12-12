@@ -1,13 +1,13 @@
 //! febio-rs: run a .feb model with the Rust FE core, FEBio style (ROADMAP 5.4).
 //!
-//! usage: febio-rs -i FILE.feb [-o FILE.log] [-p FILE.xplt] [-plot-format xplt|vtk|none]
+//! usage: febio-rs -i FILE.feb [-o FILE.log] [-p FILE.xplt] [-plot-format xplt|vtk|vtk.gz|none]
 //!                 [-qoi FILE|none] [-threads N] [-silent] [-version]
 //!
 //! Writes FEBio's log file (step and iteration lines, `<logfile>` data records, iteration
 //! statistics, timings and the termination banner) and plot file, by default next to the
 //! model as FILE.log / FILE.xplt. The plot format follows the model's `<plotfile type>`
 //! unless `-plot-format` sets it: `vtk` writes ASCII FILE.N.vtk per state plus
-//! FILE.vtk.series, `none` writes no plot file (batch runs that need only the log).
+//! FILE.vtk.series (`vtk.gz`: the same files gzip-compressed), `none` writes no plot file (batch runs that need only the log).
 //! `-qoi` sets the per-step QoI record (ROM, IDP, facet force; CSV), FILE.qoi.csv by
 //! default. Exit status 0 on normal termination, 1 on an error termination, 2 on bad
 //! input. Results do not depend on the thread count.
@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::exit;
 
 const USAGE: &str = "usage: febio-rs -i FILE.feb [-o FILE.log] [-p FILE.xplt] \
-                     [-plot-format xplt|vtk|none] [-qoi FILE|none] [-threads N] [-silent] [-version]";
+                     [-plot-format xplt|vtk|vtk.gz|none] [-qoi FILE|none] [-threads N] [-silent] [-version]";
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
@@ -102,7 +102,7 @@ fn main() {
     };
     let plot = plot.unwrap_or_else(|| {
         input.with_extension(match format {
-            Some(PlotFormat::Vtk) => "vtk",
+            Some(PlotFormat::Vtk | PlotFormat::VtkGz) => "vtk",
             _ => "xplt",
         })
     });
