@@ -12,6 +12,17 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.1.0] - 2026-12-12
+
+### Added
+- **Human-readable plot output from the Rust core** (ROADMAP 6.2). `febio-rs -plot-format vtk` (Python: `plot_format="vtk"`) writes legacy ASCII VTK, one `stem.N.vtk` per state plus `stem.vtk.series` (ParaView time series), in the layout of FEBio's own VTK writer (`<plotfile type="vtk">`): reference coordinates, cells of every solid and spring domain, nodal displacement and reaction forces, per-element stress and relative volume, `part_id`. Field values are float32 (the `.xplt` precision), printed as the shortest decimal that reads back exactly. Checked against the C++ writer on a block model and on Finley 59F L4–L5 (all fields within its 6-digit print precision). Spring cells are VTK lines (the C++ writer writes type −1).
+- `-plot-format xplt|vtk|none`; the default follows the model's `<plotfile type>`. `none` writes only the text log.
+- `<plot_stride>` and `<output_stride>` are honored by the core (FEBio's rule: initial state, every n-th step, must points and the last step); before they were ignored.
+- Python: `core.solve(..., plot_format=...)`; `fr.run(..., plot=..., plot_format=...)`; the core reports the format written (`plot_format` in the result).
+- ROADMAP Phase 6 (batch runs: readable files, disk, memory) with measurements on 59F L4–L5.
+
+### Changed
+- `fr.sweep` writes no plot file per case by default (`plot=True` restores it); `qoi()`, `u` and `steps` come from the solver. On 59F L4–L5 this saves 233 MB per case.
 ## [3.0.1] - 2026-12-12
 
 ### Changed
