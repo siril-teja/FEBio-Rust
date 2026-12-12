@@ -80,8 +80,9 @@ How the deterministic mode works:
 |---|---|
 | `rust/febio_rs_solver/` | Rust solver crate (C ABI, tests) |
 | `rust/febio_core/` | Rust FE core (Phase 4): `.feb` reader, solid elements, materials, springs, pressure loads, rigid bodies, sliding-elastic, sliding2 and node-on-facet contact; static solver (solids, rigid bodies, BCs, springs, pressure loads, contact) that solves the Finley spine models; FEBio `.xplt` plot and log output |
+| `rust/febio_py/` | Python bindings (PyO3) of the Rust FE core: `febio_rs.core` |
 | `NumCore/RustSolver.*` | FEBio wrapper for the Rust solver |
-| `python/febio_rs/` | Python driver: run `febio4`, read log and plot files, spine QoIs ([python/README.md](python/README.md)) |
+| `python/febio_rs/` | Python driver: run `febio4` or the in-process Rust core, read log and plot files, spine QoIs ([python/README.md](python/README.md)) |
 | `rust/bench/` | benchmark models, regression and benchmark scripts |
 | `models/` | published spine models (Finley et al. 2018) used for benchmarks |
 | everything else | FEBio (upstream) |

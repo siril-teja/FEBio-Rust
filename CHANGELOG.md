@@ -12,6 +12,31 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [1.17.0] - 2026-12-12
+
+### Added
+- **Python bindings of the Rust FE core (ROADMAP 4.10).** The new crate `rust/febio_py` (PyO3 0.30, rust-numpy) builds the extension `febio_rs._core`, wrapped by `febio_rs.core`:
+  - `solve(feb, threads, plot, log)` runs the static solver in-process and returns a `CoreResult`:
+    - NumPy arrays: final displacements `u`, coordinates `x0`, `node_ids`.
+    - Per-step statistics and rigid-body positions and quaternions.
+    - Double-precision QoIs (ROM, IDP, facet force).
+    - `summary()`, `data()` and `plot()` read the FEBio log and plot files written by 1.16.0.
+  - `read(feb)` returns the mesh, materials, surfaces and node sets.
+  - `build()` / `python -m febio_rs build-core` builds the extension with cargo.
+  - The solver releases the GIL, so `febio_rs.sweep(..., engine="core")` runs cases in threads of one process.
+  - `python -m febio_rs run --engine core` runs the core from the command line.
+- CI builds the extension, lints the crate and runs the `febio_rs.core` tests.
+
+### Fixed
+- `StaticSolver::new` returns an error for a model without free degrees of freedom instead of panicking in the symbolic factorization.
+
+### Validation
+- 59F L4–L5 hybrid, 3 steps, 4 threads: `core.solve` displacements are bitwise identical to `examples/solve`.
+  - QoIs: ROM 0.10620416°, IDP −0.26730871.
+  - The same QoIs computed from the written plot and log files agree to float32 precision.
+- Two concurrent solves (2 threads each) from Python threads give bitwise identical results.
+- Block model: core and `febio4` give the same iteration count, and displacements agree to 1e-6 of the maximum (test `test_matches_febio4`).
+
 ## [1.16.0] - 2026-12-12
 
 ### Added

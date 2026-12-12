@@ -6,10 +6,14 @@
     r.data()      # data blocks written to the log
     r.plot()      # plot file (last state): variables, domains, surfaces
     r.qoi()       # spine quantities of interest: range of motion, IDP, facet forces
+    from febio_rs import core
+    c = core.solve("model.feb", threads=4)   # Rust core in-process (after core.build())
+    c.u, c.steps, c.qoi()
     fr.set_values("model.feb", "stiff.feb", {"Control/time_steps": 20})
     rs = fr.sweep("model.feb", fr.grid({"Control/time_steps": [10, 20]}), "runs", threads=4)
 
-Standard library only. See python/README.md.
+Standard library only, except febio_rs.core (NumPy and the built extension). See
+python/README.md.
 """
 from .feb import get_value, set_values
 from .log import data, summary
@@ -20,4 +24,4 @@ from .xplt import read_xplt
 
 __all__ = ["run", "Result", "find_febio", "summary", "data", "read_xplt", "qoi", "compare",
            "set_values", "get_value", "grid", "sweep"]
-__version__ = "0.2.0"
+__version__ = "0.3.0"
