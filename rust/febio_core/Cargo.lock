@@ -285,7 +285,7 @@ dependencies = [
 
 [[package]]
 name = "febio_rs_solver"
-version = "1.15.5"
+version = "1.15.6"
 dependencies = [
  "faer",
  "libc",

@@ -57,6 +57,8 @@ pub struct FactorOptions {
 /// the serial and the parallel paths then issue identical gemms, and the row range of each
 /// block can start at its first column (the upper part of the update is never computed).
 const UPD_BW: usize = 64;
+/// row-block height of the L21 triangular solve (fixed, see `supernode_inner`)
+const TRSM_RB: usize = 256;
 /// forward-solve updates with at least this many entries are split over threads
 const GATHER_PAR: usize = 1 << 17;
 
@@ -491,16 +493,35 @@ impl<'a> Ctx<'a> {
         if np > 0 {
             self.nperturbed.fetch_add(np, AO::Relaxed);
         }
-        // 4. L21 = A21 * L11^{-T} * D^{-1}
+        let t_chol = t_in.elapsed().as_secs_f64();
+        // 4. L21 = A21 * L11^{-T} * D^{-1}. Rows of L21 are independent: they are solved in
+        // fixed blocks of TRSM_RB rows (independent of the thread count, so every entry is
+        // the same however many threads run), concurrently for large supernodes.
         if m > k {
-            let (l11, l21) = ls.rb_mut().split_at_row_mut(k);
-            let l11 = l11.rb();
-            solve_unit_lower_triangular_in_place(l11, l21.transpose_mut(), par);
-            let mut l21 = ls.rb_mut().subrows_mut(k, m - k);
-            for c in 0..k {
-                let inv = 1.0 / dd[c];
-                for x in l21.rb_mut().col_mut(c).iter_mut() {
-                    *x *= inv;
+            let l11 = unsafe { panel_ref(base.0, off, m, k) }.subrows(0, k);
+            let nr = m - k;
+            let dd: &[f64] = dd;
+            let block = |r0: usize| {
+                let rb = TRSM_RB.min(nr - r0);
+                // SAFETY: row blocks of L21 are disjoint
+                let mut x = unsafe {
+                    MatMut::from_raw_parts_mut(base.get().add(off + k + r0), rb, k, 1, m as isize)
+                };
+                solve_unit_lower_triangular_in_place(l11, x.rb_mut().transpose_mut(), Par::Seq);
+                for c in 0..k {
+                    let inv = 1.0 / dd[c];
+                    for v in x.rb_mut().col_mut(c).iter_mut() {
+                        *v *= inv;
+                    }
+                }
+            };
+            let nb = nr.div_ceil(TRSM_RB);
+            if top && self.opt.nthreads > 1 && nb > 1 && (nr * k * k) as f64 >= self.opt.par_flops {
+                use rayon::prelude::*;
+                (0..nb).into_par_iter().for_each(|i| block(i * TRSM_RB));
+            } else {
+                for i in 0..nb {
+                    block(i * TRSM_RB);
                 }
             }
         }
@@ -515,12 +536,13 @@ impl<'a> Ctx<'a> {
                 skd += len1 * len2;
             }
             eprintln!(
-                "   sn {s}: upd {:.4}s ({:.2e} flop, {:.1} GF/s, avg kd {:.1}), dense {:.4}s",
+                "   sn {s}: upd {:.4}s ({:.2e} flop, {:.1} GF/s, avg kd {:.1}), dense {:.4}s (ldlt {:.4}s)",
                 t_upd,
                 uflops,
                 uflops / t_upd * 1e-9,
                 uflops / skd,
-                t_in.elapsed().as_secs_f64() - t_upd
+                t_in.elapsed().as_secs_f64() - t_upd,
+                t_chol - t_upd
             );
         }
     }

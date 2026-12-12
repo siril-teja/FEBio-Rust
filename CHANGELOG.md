@@ -12,6 +12,20 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [1.15.6] - 2026-12-12
+
+### Performance
+- **Linear solver: row-blocked parallel L21 solve.** After the dense LDLᵀ of a supernode's diagonal block, its off-diagonal rows are now solved in fixed blocks of 256 rows (`L21 = A21 L11⁻ᵀ D⁻¹`). Large supernodes solve the blocks concurrently with sequential kernels; before, one multithreaded triangular solve scaled poorly (about 1.5× on 4 cores).
+  - The block height does not depend on the thread count, and results are bitwise identical to 1.15.5 at 1–4 threads.
+  - Factorization alone (4 threads): 59F L4–L5 hybrid 0.36 → 0.33 s, 49F L4–L5 hex 0.82 → 0.77 s.
+
+| model (4 threads, 2 runs each) | factor before | factor after | wall before | wall after | output |
+|---|---|---|---|---|---|
+| 49F L4–L5 hex | 90.1 / 94.3 s | 89.6 / 85.7 s | 152 / 158 s | 151 / 145 s | identical |
+| 59F L4–L5 hybrid | 38.4 / 38.1 s | 37.0 / 38.1 s | 66 / 66 s | 65 / 66 s | identical |
+
+The gain on 4 cores is small (within the 10–20 % timing noise on 59F); the change removes a poorly scaling serial step ahead of the multi-core scaling study (ROADMAP 2.4).
+
 ## [1.15.5] - 2026-12-11
 
 ### Performance
