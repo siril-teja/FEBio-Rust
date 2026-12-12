@@ -163,6 +163,7 @@ Use upstream FEBio for those.
 - **One change per pull request** into `main`, squash-merged.
 - **Titles and commits:** [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/).
 - **Version bump:** bump `VERSION` (`feat` → minor, `!` → major, otherwise patch) and add a `CHANGELOG.md` entry.
+- **Release:** merging into `main` publishes the version automatically: tag `vX.Y.Z`, a GitHub Release with the changelog section, `febio-rs` binaries and checksums (`.github/workflows/release.yml`).
 - **CI must pass:**
   - the Rust crate checks;
   - the FEBio build;

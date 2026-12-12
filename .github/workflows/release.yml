@@ -84,3 +84,21 @@ jobs:
           fi
           git push -q origin --tags
           gh release create "$tag" dist/* --title "FEBio-Rust $V" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag --latest
+
+  verify:
+    name: Install the release (${{ matrix.os }})
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-14]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installer, latest release (prebuilt binary)
+        run: |
+          v=$(tr -d ' \n' < VERSION)
+          bash install.sh --prefix "$RUNNER_TEMP/latest"
+          test "$("$RUNNER_TEMP/latest/bin/febio-rs" -version)" = "febio-rs $v"
+          bash install.sh "$v" --prefix "$RUNNER_TEMP/pinned"
+          test "$("$RUNNER_TEMP/pinned/bin/febio-rs" -version)" = "febio-rs $v"
