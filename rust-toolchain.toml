@@ -1,0 +1,6 @@
+# Pinned Rust toolchain: builds and the bit-exact outputs depend on the compiler version.
+# rustup installs it on first use; update deliberately, together with the Cargo.lock files.
+[toolchain]
+channel = "1.97.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

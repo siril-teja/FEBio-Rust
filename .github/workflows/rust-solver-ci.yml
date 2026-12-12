@@ -32,10 +32,10 @@ jobs:
       run:
         working-directory: rust/febio_rs_solver
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Toolchain
-        run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustup default stable
-      - uses: actions/cache@v4
+        run: rustup toolchain install && rustc --version   # the version pinned in rust-toolchain.toml
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -50,21 +50,25 @@ jobs:
         run: cargo fmt --check
       - name: Clippy (correctness and suspicious lints are errors)
         if: github.event_name != 'push'
-        run: cargo clippy --release --all-targets -- -D clippy::correctness -D clippy::suspicious
+        run: cargo clippy --release --locked --all-targets -- -D clippy::correctness -D clippy::suspicious
       - name: Unit and integration tests
         if: github.event_name != 'push'
-        run: cargo test --release
+        run: cargo test --release --locked
       - name: Build tests (cache warm-up on main)
         if: github.event_name == 'push'
-        run: cargo test --release --no-run
+        run: cargo test --release --locked --no-run
       - name: FE core crate (fmt, clippy, tests incl. all Finley models)
         if: github.event_name != 'push'
         working-directory: rust/febio_core
         run: |
           cargo fmt --check
-          cargo clippy --release --all-targets -- -D clippy::correctness -D clippy::suspicious
-          FINLEY_FEB_DIR="$GITHUB_WORKSPACE/models/finley2018" cargo test --release
-      - uses: actions/setup-python@v5
+          cargo clippy --release --locked --all-targets -- -D clippy::correctness -D clippy::suspicious
+          FINLEY_FEB_DIR="$GITHUB_WORKSPACE/models/finley2018" cargo test --release --locked
+      - name: Dependency pins and licences (Licence.md)
+        if: github.event_name != 'push'
+        working-directory: .
+        run: python3 ci/licenses.py --check
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         if: github.event_name != 'push'
         with:
           python-version: '3.12'
@@ -73,8 +77,8 @@ jobs:
         working-directory: rust/febio_py
         run: |
           cargo fmt --check
-          cargo clippy --release -- -D clippy::correctness -D clippy::suspicious
-          python -m pip install -q numpy
+          cargo clippy --release --locked -- -D clippy::correctness -D clippy::suspicious
+          python -m pip install -q numpy==2.5.3
           cd ../../python && python -m febio_rs build-core
           python -m unittest discover -s tests -k TestCore -v
 
@@ -83,13 +87,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: ccache
         # cmake, the compilers, zlib and python3-venv are on the runner image already
         run: sudo apt-get install -y -q --no-install-recommends ccache || { grep -rlE 'packages\.microsoft\.com' /etc/apt/sources.list.d/ | xargs -r sudo rm -f; sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ccache; }
       - name: Toolchain
-        run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: actions/cache@v4
+        run: rustup toolchain install && rustc --version   # the version pinned in rust-toolchain.toml
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -138,7 +142,7 @@ jobs:
         run: |
           test -f ci_regression.md && cat ci_regression.md >> "$GITHUB_STEP_SUMMARY" || true
           test -f ci_smoke.md && cat ci_smoke.md >> "$GITHUB_STEP_SUMMARY" || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && github.event_name != 'push'
         with:
           name: rust-solver-regression

@@ -317,7 +317,7 @@ if(USE_RUST_SOLVER)
         set(RUST_CARGO_ENV "")
     endif()
     add_custom_target(febio_rs_solver_build
-        COMMAND ${RUST_CARGO_ENV} ${CARGO_EXE} build --release --target-dir ${RUST_SOLVER_TARGET_DIR}
+        COMMAND ${RUST_CARGO_ENV} ${CARGO_EXE} build --release --locked --target-dir ${RUST_SOLVER_TARGET_DIR}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${RUST_SOLVER_TARGET_DIR}/release/${RUST_SOLVER_SO} ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/
         WORKING_DIRECTORY ${RUST_SOLVER_DIR}

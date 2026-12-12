@@ -7,7 +7,9 @@ set -euo pipefail
 DEST=$(realpath -m "${1:-mkl}")
 mkdir -p "$DEST"
 python3 -m venv "$DEST/venv"
-"$DEST/venv/bin/pip" install -q "mkl-devel==2024.2.*" >&2
+# exact pins (traceable builds); update together, see Licence.md
+"$DEST/venv/bin/pip" install -q mkl-devel==2024.2.2 mkl==2024.2.2 mkl-include==2024.2.2 \
+  tbb==2021.13.1 tcmlib==1.6.0 intel-openmp==2026.2.1 intel-cmplr-lib-ur==2026.2.1 umf==1.2.0 >&2
 LIB="$DEST/venv/lib"
 mkdir -p "$DEST/lib"
 for f in "$LIB"/libmkl_*.so.2 "$LIB"/libiomp5.so; do

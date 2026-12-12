@@ -1,6 +1,6 @@
 [package]
 name = "febio_rs_solver"
-version = "3.5.0"
+version = "3.5.1"
 edition = "2021"
 description = "Parallel supernodal sparse direct solver (LDL^T / LU) for FEBio, exposed through a C ABI"
 license = "MIT"
@@ -9,10 +9,10 @@ license = "MIT"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-faer = { version = "0.24.4", default-features = false, features = ["std", "rayon", "sparse-linalg"] }
-rayon = "1.10"
-libc = "0.2"
-metis-sys = { version = "0.3.2", default-features = false, features = ["vendored", "force-optimize-vendor"] }
+faer = { version = "=0.24.4", default-features = false, features = ["std", "rayon", "sparse-linalg"] }
+rayon = "=1.12.0"
+libc = "=0.2.191"
+metis-sys = { version = "=0.3.2", default-features = false, features = ["vendored", "force-optimize-vendor"] }
 
 [profile.release]
 opt-level = 3
