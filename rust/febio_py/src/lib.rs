@@ -36,10 +36,19 @@ fn run(
     plot: Option<String>,
     plot_format: Option<String>,
     log: Option<String>,
+    record: Option<String>,
 ) -> Result<Outcome, String> {
-    let m = match (path, text) {
-        (Some(p), None) => febio_core::read_file(&p).map_err(|e| format!("{p}: {e}"))?,
-        (None, Some(t)) => febio_core::read_str(&t).map_err(|e| e.to_string())?,
+    let (m, name, src) = match (path, text) {
+        (Some(p), None) => {
+            let src = std::fs::read(&p).map_err(|e| format!("{p}: {e}"))?;
+            let m = febio_core::read_file(&p).map_err(|e| format!("{p}: {e}"))?;
+            (m, p, src)
+        }
+        (None, Some(t)) => (
+            febio_core::read_str(&t).map_err(|e| e.to_string())?,
+            "<text>".to_string(),
+            t.into_bytes(),
+        ),
         _ => return Err("pass exactly one of path and text".into()),
     };
     let t0 = std::time::Instant::now();
@@ -53,17 +62,26 @@ fn run(
         PlotFormat::Xplt => "xplt",
         PlotFormat::Vtk => "vtk",
     });
-    if plot.is_some() || log.is_some() {
-        let o = Output::with_format(
+    if plot.is_some() || log.is_some() || record.is_some() {
+        let mut o = Output::with_format(
             &m,
             plot.as_deref().map(Path::new),
             format,
             log.as_deref().map(Path::new),
         )?;
+        if let Some(r) = &record {
+            let meta = febio_core::output::record_meta(&name, &src, s.neq, threads.max(1));
+            o = o.with_record(Path::new(r), &meta)?;
+        }
         s.output = Some(Box::new(o));
     }
+    drop(src);
     let error = s.solve().err().map(|e| e.to_string());
     let elapsed = t0.elapsed().as_secs_f64();
+    if let Some(o) = s.output.as_mut() {
+        let status = if error.is_none() { "normal" } else { "error" };
+        o.finish_record(status, elapsed)?;
+    }
     let rigid = s
         .rigid
         .bodies
@@ -117,6 +135,7 @@ fn nx3<'py>(py: Python<'py>, v: Vec<f64>) -> PyResult<Bound<'py, PyArray2<f64>>>
 /// plot, log     write FEBio's plot file / the log file's data records there
 /// plot_format   "xplt" or "vtk" (ASCII, plot names the stem); None: the model's
 ///               `<plotfile type>`
+/// record        write the per-step QoI record (CSV: ROM, IDP, facet force) there
 ///
 /// Returns a dict: ok, error, equations, elapsed (s), plot_format ("xplt", "vtk" or None),
 /// node_ids (n), x0 (n x 3),
@@ -126,7 +145,7 @@ fn nx3<'py>(py: Python<'py>, v: Vec<f64>) -> PyResult<Bound<'py, PyArray2<f64>>>
 /// A run that stops early (no convergence) returns ok=False with the state reached;
 /// errors in the input raise ValueError.
 #[pyfunction]
-#[pyo3(signature = (path=None, *, text=None, threads=1, plot=None, plot_format=None, log=None))]
+#[pyo3(signature = (path=None, *, text=None, threads=1, plot=None, plot_format=None, log=None, record=None))]
 fn solve<'py>(
     py: Python<'py>,
     path: Option<String>,
@@ -135,9 +154,10 @@ fn solve<'py>(
     plot: Option<String>,
     plot_format: Option<String>,
     log: Option<String>,
+    record: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let o = py
-        .detach(|| run(path, text, threads, plot, plot_format, log))
+        .detach(|| run(path, text, threads, plot, plot_format, log, record))
         .map_err(PyValueError::new_err)?;
     let d = PyDict::new(py);
     d.set_item("ok", o.error.is_none())?;
