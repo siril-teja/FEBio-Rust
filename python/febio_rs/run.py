@@ -72,8 +72,14 @@ class Result:
 
 
 def run(feb, febio=None, solver=None, threads=None, deterministic=True, config=None,
-        workdir=None, timeout=None, check=False):
-    """Run febio4 on a .feb file.
+        workdir=None, timeout=None, check=False, engine="auto"):
+    """Run a .feb file with the Rust core (default where it applies) or febio4.
+
+    engine        "auto" (default): the in-process Rust core (febio_rs.core) when it is built,
+                  the options allow it and it supports the model; febio4 otherwise.
+                  "core": the Rust core only (ValueError if it does not support the model).
+                  "febio": the febio4 executable (the C++ reference).
+                  solver other than "rust", config, deterministic=False and timeout need febio4.
 
     solver        default linear solver written to a config file ("rust", "pardiso", ...);
                   None uses the model's own setting (and no config file).
@@ -82,7 +88,24 @@ def run(feb, febio=None, solver=None, threads=None, deterministic=True, config=N
     config        path of a febio.xml to pass with -cnf (instead of solver).
     workdir       run in this directory (the .feb is copied there); default: its own.
     check         raise RuntimeError unless the run terminates normally.
+    Returns a febio_rs.Result (febio4) or a febio_rs.core.CoreResult (same methods).
     """
+    if engine not in ("auto", "core", "febio"):
+        raise ValueError(f"engine must be 'auto', 'core' or 'febio', not {engine!r}")
+    febio_only = (solver not in (None, "rust") or config is not None or not deterministic
+                  or timeout is not None)
+    if engine == "core" or (engine == "auto" and not febio_only):
+        from . import core
+        if engine == "core" or core.available():
+            try:
+                return core.solve(feb, threads=threads or 1, workdir=workdir, check=check)
+            except ValueError:
+                if engine == "core":
+                    raise
+    return _run_febio(feb, febio, solver, threads, deterministic, config, workdir, timeout, check)
+
+
+def _run_febio(feb, febio, solver, threads, deterministic, config, workdir, timeout, check):
     exe = find_febio(febio)
     feb = os.path.abspath(feb)
     if workdir:

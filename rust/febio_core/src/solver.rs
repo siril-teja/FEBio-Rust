@@ -35,6 +35,7 @@ use crate::loadcurve::{LoadCurve, LoadCurves};
 use crate::material::{from_model, ElasticMaterial, Point};
 use crate::model::{Model, Node};
 use crate::node_facet::NodeOnFacet;
+use crate::output::{fmt_e, fmt_g};
 use crate::rigid::{Quat, RigidSystem};
 use crate::spring::Springs;
 use crate::surface::{pressure_stiffness, FacetTraits, PressureLoad};
@@ -2175,6 +2176,8 @@ impl<'a> StaticSolver<'a> {
             r0[i] += self.fd[i];
         }
         let (mut norm_ri, mut norm_ei, mut norm_em) = (0.0f64, 0.0f64, 0.0f64);
+        // first displacement increment norm: the log's INITIAL displacement norm
+        let mut norm_u0 = 0.0f64;
         let mut niter = 0;
         let mut naug = 0;
         loop {
@@ -2208,6 +2211,9 @@ impl<'a> StaticSolver<'a> {
             if norm_r1.is_nan() || normu.is_nan() {
                 return Err(StepError::NaN);
             }
+            if niter == 0 {
+                norm_u0 = normu;
+            }
             if c.rtol > 0.0 && norm_r1 > c.rtol * norm_ri {
                 conv = false;
             }
@@ -2228,6 +2234,27 @@ impl<'a> StaticSolver<'a> {
             }
             if !conv && c.max_residual > 0.0 && norm_r1 >= c.max_residual {
                 return Err(StepError::MaxResidual);
+            }
+            if self.logging() {
+                let e = |v: f64| fmt_e(v);
+                let txt = format!(
+                    " {}\n Nonlinear solution status: time= {}\n\tstiffness updates             = {}\n\tright hand side evaluations   = {}\n\tstiffness matrix reformations = {}\n\tstep from line search         = {s:.6}\n\tconvergence norms :     INITIAL         CURRENT         REQUIRED\n\t   residual            {}    {}    {} \n\t   energy              {}    {}    {} \n\t   displacement        {}    {}    {} \n",
+                    niter + 1,
+                    fmt_g(t, 6),
+                    self.nups,
+                    self.nrhs,
+                    self.nref,
+                    e(norm_ri),
+                    e(norm_r1),
+                    e(c.rtol * norm_ri),
+                    e(norm_ei),
+                    e(norm_e1),
+                    e(c.etol * norm_ei),
+                    e(norm_u0),
+                    e(normu),
+                    e(c.dtol * c.dtol * norm_u),
+                );
+                self.note(&txt);
             }
             if self.log {
                 eprintln!(
@@ -2354,6 +2381,100 @@ impl<'a> StaticSolver<'a> {
 
     /// FEAnalysis::Solve: all time steps; Err when a step fails for good
     pub fn solve(&mut self) -> Result<(), String> {
+        let t0 = Instant::now();
+        if self.logging() {
+            self.note(&format!(
+                "\tNr of equations ........................... : {}\n",
+                self.neq
+            ));
+        }
+        let r = self.solve_steps();
+        if self.logging() {
+            self.note_summary(r.is_ok(), t0.elapsed().as_secs_f64());
+        }
+        r
+    }
+
+    /// true when an output log file receives FEBio's iteration and step lines
+    fn logging(&self) -> bool {
+        self.output.as_ref().is_some_and(|o| o.has_log())
+    }
+
+    /// append text to the output log file (no-op without one)
+    fn note(&mut self, text: &str) {
+        if let Some(o) = self.output.as_mut() {
+            if let Err(e) = o.log_line(text) {
+                eprintln!("warning: log file: {e}");
+            }
+        }
+    }
+
+    /// FEBio's closing blocks: iteration statistics, timings and the termination banner
+    fn note_summary(&mut self, ok: bool, elapsed: f64) {
+        let n = self.steps.len();
+        let it: usize = self.steps.iter().map(|x| x.iterations).sum();
+        let rhs: usize = self.steps.iter().map(|x| x.rhs_evaluations).sum();
+        let rf: usize = self.steps.iter().map(|x| x.reformations).sum();
+        let p = &self.prof;
+        let hms = |t: f64| {
+            let s = t as u64;
+            format!(
+                "{}:{:02}:{:02} ({} sec)",
+                s / 3600,
+                s / 60 % 60,
+                s % 60,
+                fmt_g(t, 6)
+            )
+        };
+        let mut t = String::new();
+        t.push_str("\n\n N O N L I N E A R   I T E R A T I O N   I N F O R M A T I O N\n\n");
+        t.push_str(&format!(
+            "\tNumber of time steps completed .................... : {n}\n\n"
+        ));
+        t.push_str(&format!(
+            "\tTotal number of equilibrium iterations ............ : {it}\n\n"
+        ));
+        if n > 0 {
+            t.push_str(&format!(
+                "\tAverage number of equilibrium iterations .......... : {}\n\n",
+                fmt_g(it as f64 / n as f64, 6)
+            ));
+        }
+        t.push_str(&format!(
+            "\tTotal number of right hand evaluations ............ : {rhs}\n\n"
+        ));
+        t.push_str(&format!(
+            "\tTotal number of stiffness reformations ............ : {rf}\n\n"
+        ));
+        t.push_str("\n T I M I N G   I N F O R M A T I O N\n\n");
+        let rows = [
+            (
+                "reforming stiffness ..........",
+                p.ref_elems + p.ref_contact + p.ref_other,
+            ),
+            (
+                "evaluating residual ..........",
+                p.res_elems + p.res_contact + p.res_other,
+            ),
+            ("model update .................", p.update_contact),
+            ("time in linear solver ........", p.factor + p.solve),
+        ];
+        for (label, v) in rows {
+            t.push_str(&format!("\t   {label} : {}\n\n", hms(v)));
+        }
+        t.push_str(&format!(
+            "\tTotal elapsed time .............. : {}\n\n",
+            hms(elapsed)
+        ));
+        t.push_str(if ok {
+            "\n N O R M A L   T E R M I N A T I O N\n"
+        } else {
+            "\n E R R O R   T E R M I N A T I O N\n"
+        });
+        self.note(&t);
+    }
+
+    fn solve_steps(&mut self) -> Result<(), String> {
         let c = self.ctrl.clone();
         let tend = c.time_steps as f64 * c.step_size;
         let eps = tend * 1e-12;
@@ -2392,6 +2513,13 @@ impl<'a> StaticSolver<'a> {
             let new_time = self.time + dt;
             self.time = if new_time > tend { tend } else { new_time };
             let t = self.time;
+            if self.logging() {
+                self.note(&format!(
+                    "\n===== beginning time step {} : {} =====\n",
+                    self.steps.len() + 1,
+                    fmt_g(t, 6)
+                ));
+            }
             match self.quasin(t) {
                 Ok((niter, nref, nrhs)) => {
                     self.rigid_newmark(t - saved.2);
@@ -2407,6 +2535,12 @@ impl<'a> StaticSolver<'a> {
                         eprintln!(
                             "converged at time {t} ({niter} iterations, {nref} reformations)"
                         );
+                    }
+                    if self.logging() {
+                        self.note(&format!(
+                            "\nconvergence summary\n    number of iterations   : {niter}\n    number of reformations : {nref}\n\n------- converged at time : {}\n",
+                            fmt_g(t, 6)
+                        ));
                     }
                     retries = 0;
                     let last = tend - self.time <= eps;
@@ -2426,6 +2560,12 @@ impl<'a> StaticSolver<'a> {
                     if self.log {
                         eprintln!("failed to converge at time {t}: {e:?}");
                     }
+                    if self.logging() {
+                        self.note(&format!(
+                            "\n\n------- failed to converge at time : {}\n",
+                            fmt_g(t, 6)
+                        ));
+                    }
                     match ts.as_mut() {
                         Some(st) if st.retries < st.p.max_retries => {
                             (
@@ -2438,6 +2578,14 @@ impl<'a> StaticSolver<'a> {
                             ) = saved;
                             dt = st.retry(dt);
                             retries += 1;
+                            if self.logging() {
+                                let k = st.retries;
+                                let mx = st.p.max_retries;
+                                self.note(&format!(
+                                    "\nRetrying time step. Retry attempt {k} of max {mx}\n\n\nAUTO STEPPER: retry step, dt = {}\n",
+                                    fmt_g(dt, 6)
+                                ));
+                            }
                             self.force_reform = true;
                             self.v.clear();
                             self.w.clear();

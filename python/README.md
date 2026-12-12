@@ -6,7 +6,7 @@ Runs the `febio4` executable of this repository, or the Rust FE core in-process 
 import sys; sys.path.insert(0, "python")   # or: export PYTHONPATH=python
 import febio_rs as fr
 
-r = fr.run("model.feb", solver="rust", threads=4, check=True)
+r = fr.run("model.feb", threads=4, check=True)   # Rust core (default) or febio4, see Engines
 r.summary()        # ok, equations, iterations, reformations, timings (s)
 r.data()           # data blocks written to the log: [{time, data, rows}]
 p = r.plot()       # plot file, last state: p.vars, p.domains, p.surfaces, p.states
@@ -36,6 +36,16 @@ results = fr.sweep("model.feb", cases, "runs", threads=4, jobs=8)   # Results in
   - need `stress` and `contact force` in the model's plot file, and rigid-body rotations (`qx;qy;qz;qw`) in the log;
   - see `febio_rs/qoi.py`.
 - **Command line:** `python -m febio_rs run model.feb --solver rust --threads 4 --qoi` prints the summary as JSON.
+## Engines
+
+`run` and `sweep` take `engine=`:
+- **`"auto"` (default):** the in-process Rust core when it is built and supports the model; `febio4` otherwise.
+  - Options that only `febio4` has also select it: `solver` other than `"rust"`, `config`, `deterministic=False`, `timeout`.
+- **`"core"`:** the Rust core only. A model it does not support raises `ValueError`.
+- **`"febio"`:** the `febio4` executable (the C++ reference).
+
+Both engines return objects with `ok`, `summary()`, `data()`, `plot()` and `qoi()`. The core's `CoreResult` also carries NumPy arrays. Its log has FEBio's step, iteration and termination lines, so `summary()` reports the same counts.
+
 ## Rust core in-process (`febio_rs.core`)
 
 The PyO3 extension `febio_rs._core` (crate `rust/febio_py`) runs the Rust static solver inside Python. No `febio4` and no subprocess are involved.

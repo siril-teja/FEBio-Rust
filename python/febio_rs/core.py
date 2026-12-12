@@ -49,7 +49,11 @@ def build(release=True, quiet=False):
     if not os.path.exists(lib):  # macOS
         lib = lib[:-3] + ".dylib"
     dst = os.path.join(_HERE, "_core" + sysconfig.get_config_var("EXT_SUFFIX"))
-    shutil.copyfile(lib, dst)
+    # copy, then rename over the old module: overwriting a loaded library in place
+    # crashes the processes that have it mapped
+    tmp = dst + ".tmp"
+    shutil.copyfile(lib, tmp)
+    os.replace(tmp, dst)
     if _core is None:
         import importlib
         _core = importlib.import_module(__package__ + "._core")
@@ -97,14 +101,29 @@ class CoreResult:
                 return f.read()
         return ""
 
+    @property
+    def returncode(self):
+        return 0 if self.ok else 1
+
+    @property
+    def stdout(self):
+        return ""
+
+    @property
+    def stderr(self):
+        return self.error or ""
+
     def summary(self):
-        """Same keys as febio_rs.Result.summary where the core has them."""
-        return dict(ok=self.ok, equations=self.equations, steps=len(self.steps),
-                    iterations=sum(s["iterations"] for s in self.steps),
-                    reformations=sum(s["reformations"] for s in self.steps),
-                    rhs_evaluations=sum(s["rhs_evaluations"] for s in self.steps),
-                    retries=sum(s["retries"] for s in self.steps),
-                    time_total=self.elapsed, wall=self.wall)
+        """The keys of febio_rs.Result.summary (timings from the core's profile; None where
+        the core has no equivalent), plus steps and retries."""
+        s = _log.summary(self.log) if self.log_path else {}
+        out = dict(s, ok=self.ok, equations=self.equations,
+                   iterations=sum(x["iterations"] for x in self.steps),
+                   reformations=sum(x["reformations"] for x in self.steps),
+                   rhs_evaluations=sum(x["rhs_evaluations"] for x in self.steps),
+                   time_total=self.elapsed, wall=self.wall)
+        out.update(steps=len(self.steps), retries=sum(x["retries"] for x in self.steps), engine="core")
+        return out
 
     def data(self):
         """Data records of the log file (febio_rs.log.data)."""

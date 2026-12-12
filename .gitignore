@@ -27,6 +27,8 @@ x86/
 [Aa][Rr][Mm]64/
 bld/
 [Bb]in/
+# Rust executables' sources (cargo's src/bin)
+!rust/*/src/bin/
 [Oo]bj/
 [Ll]og/
 [Ll]ogs/

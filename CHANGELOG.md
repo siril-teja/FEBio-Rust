@@ -12,6 +12,50 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [2.0.0] - 2026-12-12
+
+### Changed (breaking)
+- **The Rust FE core is the default engine (ROADMAP 5.4).** `febio_rs.run` and `febio_rs.sweep` take `engine=` and default to `"auto"`.
+  - `"auto"` runs the model in-process with the Rust core when the extension is built and supports the model. Otherwise it runs `febio4`.
+  - The core refuses unsupported features (it never ignores them), so the fallback is safe.
+  - `solver` other than `"rust"`, `config`, `deterministic=False` and `timeout` select `febio4`.
+  - `engine="febio"` keeps the 1.x behavior. `engine="core"` never falls back.
+  - With the core, `run` returns a `febio_rs.core.CoreResult` instead of a `febio_rs.Result`. It has the same `ok`, `summary()`, `data()`, `plot()` and `qoi()`, plus NumPy arrays.
+  - `python -m febio_rs run` takes `--engine` with the same default.
+  - The C++ FEBio stays as the reference (`engine="febio"`, CI regression).
+
+### Added
+- **`febio-rs` executable** (`rust/febio_core/src/bin/febio-rs.rs`): `febio-rs -i model.feb [-o log] [-p plot] [-threads N] [-silent]`. It runs the Rust core with FEBio's command line and output files.
+  - Exit status: 0 on normal termination, 1 on an error termination, 2 on bad input.
+- **FEBio-style log from the Rust core.** Wherever a log file is written, it now has FEBio's structure:
+  - equation count;
+  - per step, `===== beginning time step` and, per iteration, `Nonlinear solution status` with the three convergence norms;
+  - the convergence summary, `------- converged at time`, and retry lines;
+  - iteration statistics, timings and the `N O R M A L` / `E R R O R   T E R M I N A T I O N` banner.
+
+  FEBio's log parsers (`febio_rs.summary`, `scheck.py`) read it unchanged.
+  - On the block models, the per-iteration lines match FEBio's line for line: stiffness updates, residual evaluations, reformations, line-search step and norms. The only differences are in the 7th digit of norms below 1e-17.
+- Test `tests/cli.rs`:
+  - The binary's plot is identical at 1 and 3 threads, and so is its log apart from timings.
+  - The log structure and counts are checked.
+  - Bad input gives exit status 2.
+- Python tests for engine selection and the fallback to `febio4`.
+
+### Fixed
+- `febio_rs.core.build()` replaced a loaded extension in place, which crashed the calling process (`python -m febio_rs build-core` segfaulted on a rebuild). It now copies to a temporary file and renames it.
+- `.gitignore` ignored `bin/` directories, including cargo's `src/bin` sources.
+
+### Validation: 59F L4–L5 hybrid, 100 steps, 4 threads, same machine, back to back
+
+| engine | wall | equations | iterations / reformations / residual evaluations | ROM (°) | IDP |
+|---|---|---|---|---|---|
+| FEBio-Rust C++ host, Rust linear solver | 91.6 s | 49,971 | 378 / 100 / 478 | 4.04328618201484 | −0.7536449993186921 |
+| Rust core (`febio-rs`) | **65.0 s (1.41×)** | 49,971 | 378 / 100 / 478 | 4.043286182015056 | −0.7536449993186921 |
+
+- Facet force is 0 for both (no facet contact under this load).
+- `xplt_compare` / `compare_logs` between the two runs: PASS.
+- 49F L4–L5 hex, 4 threads: 221 s for the C++ host (under perf sampling at 199 Hz) vs 147 s for the Rust core (1.16.0 validation run), about 1.5×.
+
 ## [1.17.1] - 2026-12-12
 
 ### Fixed
