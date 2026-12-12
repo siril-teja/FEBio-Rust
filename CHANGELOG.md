@@ -12,6 +12,15 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [2.0.5] - 2026-12-12
+
+### Tests
+- **Regression model `hex8_joint_lagmult` (OPEN_ITEMS V3 closed).** The top face of the block is bonded to a rigid body, which a rigid spherical joint enforced by Lagrange multipliers connects to a second, displaced rigid body (536 equations). Rust solver vs PARDISO: identical iterations (21/21), max rel. Δu 4.1e-10 for 1, 2 and 4 threads, bitwise deterministic.
+- `gen_model.py`: new `--joint PENALTY|AUGLAG|LAGMULT`. Default output is unchanged.
+
+### Documentation
+- OPEN_ITEMS: V3 and P12 closed.
+
 ## [2.0.4] - 2026-12-12
 
 ### Build

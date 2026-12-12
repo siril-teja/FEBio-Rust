@@ -9,6 +9,9 @@ Block [0,1]x[0,1]x[0,2], bottom face fixed, top face given a combined compressio
 --prestrain:     the material is wrapped in "prestrain elastic" with a constant prestrain gradient.
 --tied M:       the block is split at z=1 into two parts with separate interface nodes, joined
                  by a tied-node-on-facet interface enforced by M (PENALTY, AUGLAG or LAGMULT; hex8).
+--joint M:      the top face is bonded to a small rigid body A, joined by a rigid spherical joint
+                 enforced by M (PENALTY, AUGLAG or LAGMULT) to a rigid body B that is moved in x
+                 and z (replaces the prescribed top displacements; hex8).
 --elem quad4:    a shell plate [0,1]x[0,2] (thickness 0.1) in the x-y plane instead of the block;
                  edge y=0 clamped, edge y=2 given an out-of-plane (bending) + in-plane displacement.
 """
@@ -26,12 +29,15 @@ def main():
     ap.add_argument("--load", default="disp", choices=["disp", "pressure"])
     ap.add_argument("--prestrain", action="store_true")
     ap.add_argument("--tied", choices=["PENALTY", "AUGLAG", "LAGMULT"])
+    ap.add_argument("--joint", choices=["PENALTY", "AUGLAG", "LAGMULT"])
     ap.add_argument("-o", required=True)
     a = ap.parse_args()
     if a.elem == "quad4" and a.load == "pressure":
         ap.error("--load pressure is for solid elements")
-    if a.tied and a.elem != "hex8":
-        ap.error("--tied is for hex8")
+    if (a.tied or a.joint) and a.elem != "hex8":
+        ap.error("--tied and --joint are for hex8")
+    if a.joint and a.load != "disp":
+        ap.error("--joint replaces the top-face load")
     if a.elem == "quad4":
         return shell(a)
     nx = ny = a.n; nz = 2 * a.n
@@ -76,6 +82,14 @@ def main():
             lower_top.append(e[4:8])  # outward normal +z
         for e in elems[half:half + nx * ny]:
             upper_bot.append([e[0], e[3], e[2], e[1]])  # outward normal -z
+    rigid = []  # (block name, material name, element)
+    if a.joint:
+        for name, zc in (("rbA", 2.15), ("rbB", 2.45)):
+            n0 = len(nodes)
+            h = 0.05
+            for dx, dy, dz in [(-1,-1,-1),(1,-1,-1),(1,1,-1),(-1,1,-1),(-1,-1,1),(1,-1,1),(1,1,1),(-1,1,1)]:
+                nodes.append((0.5 + dx * h, 0.5 + dy * h, zc + dz * h))
+            rigid.append((name, name[-1], list(range(n0 + 1, n0 + 9))))
     bot = [nid[(i, j, 0)] for j in range(NY) for i in range(NX) if (i, j, 0) in nid]
     top = [nid[(i, j, NZ - 1)] for j in range(NY) for i in range(NX) if (i, j, NZ - 1) in nid]
     # top faces (outward normal +z), for the pressure load
@@ -102,6 +116,8 @@ def main():
         for i in range(b, e_):
             w(f'<elem id="{i+1}">' + ",".join(map(str, elems[i])) + '</elem>')
         w('</Elements>')
+    for k, (name, _, e) in enumerate(rigid):
+        w(f'<Elements type="hex8" name="{name}"><elem id="{len(elems) + k + 1}">' + ",".join(map(str, e)) + '</elem></Elements>')
     w('<NodeSet name="bottom">' + ",".join(map(str, bot)) + '</NodeSet>')
     w('<NodeSet name="top">' + ",".join(map(str, top)) + '</NodeSet>')
     if a.tied:
@@ -118,14 +134,27 @@ def main():
             w(f'<{ft} id="{i+1}">' + ",".join(map(str, f)) + f'</{ft}>')
         w('</Surface>')
     w('</Mesh>')
-    w('<MeshDomains>' + "".join(f'<SolidDomain name="{n}" mat="mat"/>' for n, _, _ in parts) + '</MeshDomains>')
+    w('<MeshDomains>' + "".join(f'<SolidDomain name="{n}" mat="mat"/>' for n, _, _ in parts)
+      + "".join(f'<SolidDomain name="{n}" mat="{m}"/>' for n, m, _ in rigid) + '</MeshDomains>')
     w('<Boundary>')
     w('<bc name="fix" type="zero displacement" node_set="bottom"><x_dof>1</x_dof><y_dof>1</y_dof><z_dof>1</z_dof></bc>')
-    if a.load == "disp":
+    if a.joint:
+        w('<bc name="cap" type="rigid" node_set="top"><rb>A</rb></bc>')
+    elif a.load == "disp":
         w('<bc name="pz" type="prescribed displacement" node_set="top"><dof>z</dof><value lc="1">-0.5</value><relative>0</relative></bc>')
-    w('<bc name="px" type="prescribed displacement" node_set="top"><dof>x</dof><value lc="1">0.3</value><relative>0</relative></bc>')
-    w('<bc name="py" type="zero displacement" node_set="top"><y_dof>1</y_dof></bc>')
+    if not a.joint:
+        w('<bc name="px" type="prescribed displacement" node_set="top"><dof>x</dof><value lc="1">0.3</value><relative>0</relative></bc>')
+        w('<bc name="py" type="zero displacement" node_set="top"><y_dof>1</y_dof></bc>')
     w('</Boundary>')
+    if a.joint:
+        w('<Rigid><rigid_bc name="fixB" type="rigid_fixed"><rb>B</rb>'
+          '<Ry_dof>1</Ry_dof><Ru_dof>1</Ru_dof><Rv_dof>1</Rv_dof><Rw_dof>1</Rw_dof></rigid_bc>'
+          '<rigid_bc name="bx" type="rigid_displacement"><rb>B</rb><dof>x</dof><value lc="1">0.3</value><relative>0</relative></rigid_bc>'
+          '<rigid_bc name="bz" type="rigid_displacement"><rb>B</rb><dof>z</dof><value lc="1">-0.4</value><relative>0</relative></rigid_bc>'
+          f'<rigid_connector name="joint" type="rigid spherical joint"><body_a>A</body_a><body_b>B</body_b><laugon>{a.joint}</laugon>'
+          '<tolerance>0</tolerance><gaptol>0</gaptol><angtol>0</angtol><force_penalty>100</force_penalty>'
+          '<moment_penalty>100</moment_penalty><joint_origin>0.5,0.5,2.3</joint_origin><minaug>0</minaug><maxaug>10</maxaug>'
+          '</rigid_connector></Rigid>')
     if a.load == "pressure":
         w('<Loads><surface_load name="p" type="pressure" surface="top_face">'
           '<pressure lc="1">0.25</pressure><linear>0</linear><symmetric_stiffness>1</symmetric_stiffness></surface_load></Loads>')
@@ -170,7 +199,11 @@ def header(a, w):
     w('<time_stepper type="default"><max_retries>5</max_retries><opt_iter>10</opt_iter>'
       f'<dtmin>0.001</dtmin><dtmax>{1.0/a.steps}</dtmax></time_stepper>')
     w('</Control>')
-    w(f'<Material>{material(a)}</Material>')
+    rb = ""
+    if a.joint:
+        rb = "".join(f'<material id="{i}" name="{n}" type="rigid body"><density>1</density><E>1</E><v>0.3</v></material>'
+                     for i, n in ((2, "A"), (3, "B")))
+    w(f'<Material>{material(a)}{rb}</Material>')
 
 
 def footer(a, w):

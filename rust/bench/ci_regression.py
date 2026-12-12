@@ -45,6 +45,7 @@ MODELS = [
     ("hex8_prestrain_uncoupled", GEN, ["--n", "6", "--prestrain", "--mat", "mr", "--newton"], None),
     ("shell_quad4", GEN, ["--n", "8", "--elem", "quad4"], None),
     ("hex8_tied_lagmult", GEN, ["--n", "4", "--tied", "LAGMULT", "--newton"], None),
+    ("hex8_joint_lagmult", GEN, ["--n", "4", "--joint", "LAGMULT", "--newton"], None),
     ("fsu_flex_contact", FSU, ["--mode", "flex", "--n", "12", "--nz", "4", "--steps", "5"], None),
     ("fsu_ar_contact", FSU, ["--mode", "ar", "--n", "12", "--nz", "4", "--steps", "5"], None),
     ("fsu_ar_sliding2", FSU, ["--mode", "ar", "--n", "12", "--nz", "4", "--steps", "5", "--contact", "sliding2"], None),
