@@ -12,6 +12,25 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [2.0.3] - 2026-12-12
+
+### Tests
+- **CI regression set covers more solid mechanics (OPEN_ITEMS V3, V4).** Six new PARDISO-vs-Rust-solver models, each run twice per solver plus once on one thread. Results are bitwise deterministic in all cases. Displacement differences and iteration counts (local, 2 threads):
+
+  | model | equations | iterations P/R | max rel. Δu |
+  |---|---:|---|---:|
+  | `hex8_follower_pressure` | 1715 | 30/30 | 8.6e-17 |
+  | `hex20_follower_pressure` (Newton) | 968 | 23/23 | 3.8e-16 |
+  | `hex8_prestrain` | 1715 | 19/19 | 2.9e-16 |
+  | `hex8_prestrain_uncoupled` (three-field u–p) | 1715 | 17/17 | 4.0e-16 |
+  | `shell_quad4` | 864 | 48/48 | 2.5e-13 |
+  | `hex8_tied_lagmult` (tied interface, Lagrange multipliers: saddle point) | 725 | 15/15 | 2.0e-13 |
+- `gen_model.py`: new `--load pressure` (follower pressure on the top face), `--prestrain` (prestrain elastic wrapper), `--elem quad4` (shell plate) and `--tied PENALTY|AUGLAG|LAGMULT` (block split at mid-height with a tied interface). Default output is unchanged.
+- `ci_regression.py`: new `--models a,b` to run a subset.
+
+### Documentation
+- OPEN_ITEMS: V3 and V4 updated; P2, P3, P4 and P10 marked done (they were finished earlier: ROADMAP 3.7, 3.8, 3.12, PR #5, 0.4.1).
+
 ## [2.0.2] - 2026-12-12
 
 ### Fixed

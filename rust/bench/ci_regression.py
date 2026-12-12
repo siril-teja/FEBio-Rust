@@ -12,7 +12,7 @@ and fails (exit 1) unless, for every model:
     Rust-solver output is byte-identical for 1 thread and for --threads threads.
 Writes a JSON report and a markdown summary (for $GITHUB_STEP_SUMMARY).
 
-usage: ci_regression.py --febio PATH/febio4 --workdir DIR [--threads 2] [--tol 1e-9]
+usage: ci_regression.py --febio PATH/febio4 --workdir DIR [--threads 2] [--tol 1e-9] [--models a,b]
 """
 import argparse, json, os, subprocess, sys
 
@@ -38,6 +38,13 @@ MODELS = [
       '<center>0.5,0.5,0</center><axis>0,0,1</axis><vector>0,0.866,0.5</vector></fiber></solid>'
       '<solid type="fiber-exp-pow"><ksi>2</ksi><alpha>0</alpha><beta>2.5</beta><fiber type="vector">1,0,1</fiber></solid>'
       '</material>')),
+    # coverage of features outside the spine models (OPEN_ITEMS V3/V4)
+    ("hex8_follower_pressure", GEN, ["--n", "6", "--load", "pressure"], None),
+    ("hex20_follower_pressure", GEN, ["--n", "3", "--elem", "hex20", "--newton", "--load", "pressure"], None),
+    ("hex8_prestrain", GEN, ["--n", "6", "--prestrain"], None),
+    ("hex8_prestrain_uncoupled", GEN, ["--n", "6", "--prestrain", "--mat", "mr", "--newton"], None),
+    ("shell_quad4", GEN, ["--n", "8", "--elem", "quad4"], None),
+    ("hex8_tied_lagmult", GEN, ["--n", "4", "--tied", "LAGMULT", "--newton"], None),
     ("fsu_flex_contact", FSU, ["--mode", "flex", "--n", "12", "--nz", "4", "--steps", "5"], None),
     ("fsu_ar_contact", FSU, ["--mode", "ar", "--n", "12", "--nz", "4", "--steps", "5"], None),
     ("fsu_ar_sliding2", FSU, ["--mode", "ar", "--n", "12", "--nz", "4", "--steps", "5", "--contact", "sliding2"], None),
@@ -100,11 +107,13 @@ def main():
     ap.add_argument("--tol", type=float, default=1e-9)
     ap.add_argument("--json", default="ci_regression.json")
     ap.add_argument("--md", default="ci_regression.md")
+    ap.add_argument("--models", help="comma-separated subset of model names (default: all)")
     a = ap.parse_args()
+    models = MODELS if not a.models else [m for m in MODELS if m[0] in a.models.split(",")]
     a.febio = os.path.abspath(a.febio)  # runs use the model directory as cwd
     os.makedirs(a.workdir, exist_ok=True)
     rows, failed = [], []
-    for name, gen, args, edit in MODELS:
+    for name, gen, args, edit in models:
         p = run(a.febio, a.workdir, name, gen, args, edit, "pardiso", a.threads)
         q = run(a.febio, a.workdir, name, gen, args, edit, "rust", a.threads)
         # determinism: repeat both runs, and the Rust run on one thread
