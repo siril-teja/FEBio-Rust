@@ -23,6 +23,7 @@ The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0)
 
 ### Changed
 - `fr.sweep` writes no plot file per case by default (`plot=True` restores it); `qoi()`, `u` and `steps` come from the solver. On 59F L4–L5 this saves 233 MB per case.
+
 ## [3.0.1] - 2026-12-12
 
 ### Changed
