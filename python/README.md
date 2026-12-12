@@ -59,15 +59,20 @@ r.steps                          # per step: time, iterations, reformations, rhs
 r.rigid                          # per rigid body: id, position, quaternion
 r.qoi()                          # ROM, IDP, facet force in double precision
 r.plot(), r.data()               # FEBio plot file and log data records (<stem>.xplt / .log)
+core.solve("model.feb", plot_format="vtk")   # ASCII <stem>.N.vtk + <stem>.vtk.series instead
+core.solve("model.feb", plot=False)          # no plot file; qoi(), u, steps still available
 info = core.read("model.feb")    # nodes, materials, surfaces, node sets
 
-# sweeps in threads of one process (the solver releases the GIL)
+# sweeps in threads of one process (the solver releases the GIL); by default no plot
+# file per case (plot=True to keep them), only the text log
 rs = fr.sweep("model.feb", cases, "runs", threads=2, jobs=4, engine="core")
 ```
 
 - **Determinism:** results are bitwise identical for any `threads` and any scheduling, and identical to `rust/febio_core/examples/solve`.
 - **Options:**
   - `plot=False` / `log=False` skip the files; a path writes them there.
+  - `plot_format="xplt"` (binary, FEBio Studio) or `"vtk"` (ASCII, ParaView; `plot()` reads only `.xplt`); default: the model's `<plotfile type>`. `<plot_stride>` and `<output_stride>` thin the plot and log states.
+  - `fr.run(..., plot=False, plot_format=...)` and `fr.sweep(..., plot=False)` pass these to the core; `febio4` always writes the model's plot file (its `qoi()` reads it).
   - `run --engine core` on the command line.
 - **Coverage:** the Rust core's feature set (ROADMAP Phase 4). Models outside it raise `ValueError` with the reason; use `febio_rs.run` for those.
 

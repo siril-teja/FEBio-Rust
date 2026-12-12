@@ -133,6 +133,28 @@ class TestCore(unittest.TestCase):
             for x, y in zip(par, seq):
                 self.assertTrue(np.array_equal(x.u, y.u))
 
+    def test_vtk_plot_and_no_plot(self):
+        import glob
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            feb = make_model(d)
+            v = core.solve(feb, threads=2, workdir=os.path.join(d, "v"), plot_format="vtk", check=True)
+            stem = os.path.join(d, "v", os.path.splitext(os.path.basename(feb))[0])
+            self.assertEqual(len(glob.glob(stem + ".*.vtk")), 3)
+            self.assertTrue(os.path.exists(stem + ".vtk.series"))
+            with open(stem + ".2.vtk") as f:
+                self.assertEqual(f.readline().strip(), "# vtk DataFile Version 3.0")
+            with self.assertRaises(ValueError):
+                v.plot()
+            n = core.solve(feb, threads=2, workdir=os.path.join(d, "n"), plot=False, check=True)
+            self.assertEqual(glob.glob(os.path.join(d, "n", "*.xplt")) + glob.glob(os.path.join(d, "n", "*.vtk")), [])
+            self.assertTrue(np.array_equal(v.u, n.u))
+            self.assertEqual(v.qoi(), n.qoi())
+            # sweeps write no plot file by default
+            rs = fr.sweep(feb, [{}], os.path.join(d, "s"), engine="core")
+            self.assertEqual(glob.glob(os.path.join(d, "s", "case_0", "*.xplt")), [])
+            self.assertTrue(os.path.exists(rs[0].log_path))
+
     def test_auto_engine_uses_the_core(self):
         with tempfile.TemporaryDirectory() as d:
             feb = make_model(d)

@@ -72,7 +72,7 @@ class Result:
 
 
 def run(feb, febio=None, solver=None, threads=None, deterministic=True, config=None,
-        workdir=None, timeout=None, check=False, engine="auto"):
+        workdir=None, timeout=None, check=False, engine="auto", plot=True, plot_format=None):
     """Run a .feb file with the Rust core (default where it applies) or febio4.
 
     engine        "auto" (default): the in-process Rust core (febio_rs.core) when it is built,
@@ -88,6 +88,9 @@ def run(feb, febio=None, solver=None, threads=None, deterministic=True, config=N
     config        path of a febio.xml to pass with -cnf (instead of solver).
     workdir       run in this directory (the .feb is copied there); default: its own.
     check         raise RuntimeError unless the run terminates normally.
+    plot          Rust core only: False writes no plot file (qoi(), summary() and data()
+                  do not need it). febio4 always writes the model's plot file.
+    plot_format   Rust core only: "xplt" or "vtk" (ASCII); None: the model's <plotfile type>.
     Returns a febio_rs.Result (febio4) or a febio_rs.core.CoreResult (same methods).
     """
     if engine not in ("auto", "core", "febio"):
@@ -98,7 +101,8 @@ def run(feb, febio=None, solver=None, threads=None, deterministic=True, config=N
         from . import core
         if engine == "core" or core.available():
             try:
-                return core.solve(feb, threads=threads or 1, workdir=workdir, check=check)
+                return core.solve(feb, threads=threads or 1, workdir=workdir, check=check,
+                                  plot=plot, plot_format=plot_format)
             except ValueError:
                 if engine == "core":
                     raise

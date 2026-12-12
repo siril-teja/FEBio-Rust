@@ -24,4 +24,4 @@ from .xplt import read_xplt
 
 __all__ = ["run", "Result", "find_febio", "summary", "data", "read_xplt", "qoi", "compare",
            "set_values", "get_value", "grid", "sweep"]
-__version__ = "0.3.0"
+__version__ = "0.4.0"

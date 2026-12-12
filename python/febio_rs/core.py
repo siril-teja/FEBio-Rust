@@ -133,6 +133,9 @@ class CoreResult:
         """The plot file (febio_rs.xplt.Plot)."""
         if not self.xplt_path:
             raise ValueError("solved with plot=False")
+        if getattr(self, "plot_format", "xplt") == "vtk":
+            raise ValueError("solved with plot_format='vtk': read the .vtk files "
+                             "(<stem>.N.vtk, <stem>.vtk.series) with ParaView or meshio")
         return read_xplt(self.xplt_path, last_only=last_only)
 
     def qoi(self):
@@ -147,12 +150,14 @@ class CoreResult:
                 f"total={s['time_total']:.3f} s)")
 
 
-def solve(feb, threads=1, plot=True, log=True, workdir=None, check=False):
+def solve(feb, threads=1, plot=True, log=True, workdir=None, check=False, plot_format=None):
     """Solve a .feb file with the Rust core in this process.
 
     threads   worker threads (the result does not depend on it)
-    plot/log  True: write <stem>.xplt / <stem>.log next to the model; a path: write there;
-              False: no file
+    plot/log  True: write <stem>.xplt (or <stem>.N.vtk) / <stem>.log next to the model;
+              a path: write there; False: no file. qoi(), u and steps do not need either.
+    plot_format  "xplt" (binary, FEBio Studio) or "vtk" (ASCII, one file per state plus
+              <stem>.vtk.series, ParaView); None: the model's <plotfile type>
     workdir   copy the model there first
     check     raise RuntimeError unless the run converges to the end
     """
@@ -164,11 +169,17 @@ def solve(feb, threads=1, plot=True, log=True, workdir=None, check=False):
             shutil.copyfile(feb, dst)
         feb = dst
     stem = os.path.splitext(feb)[0]
+    if plot_format not in (None, "xplt", "febio", "vtk"):
+        raise ValueError(f"plot_format must be 'xplt' or 'vtk', not {plot_format!r}")
     pp = stem + ".xplt" if plot is True else (os.path.abspath(plot) if plot else None)
     lp = stem + ".log" if log is True else (os.path.abspath(log) if log else None)
     t0 = time.time()
-    out = _module().solve(feb, threads=threads, plot=pp, log=lp)
+    out = _module().solve(feb, threads=threads, plot=pp, plot_format=plot_format, log=lp)
     r = CoreResult(feb, out, time.time() - t0, pp, lp)
+    r.plot_format = out.get("plot_format")
+    if r.plot_format == "vtk":
+        # <stem>.N.vtk per state; xplt_path names the series file
+        r.xplt_path = os.path.splitext(pp)[0] + ".vtk.series"
     if check and not r.ok:
         raise RuntimeError(f"the Rust core did not converge on {feb}: {r.error}")
     return r
