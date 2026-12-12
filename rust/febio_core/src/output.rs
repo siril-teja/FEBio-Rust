@@ -131,6 +131,11 @@ impl Output {
         Ok(())
     }
 
+    /// true when a log file is written
+    pub fn has_log(&self) -> bool {
+        self.log.is_some()
+    }
+
     /// append a line to the log file (no-op without a log file)
     pub fn log_line(&mut self, line: &str) -> Result<(), String> {
         if let Some(l) = self.log.as_mut() {
@@ -1068,6 +1073,20 @@ const OBJECT_DATA: [&str; 8] = [
 // log file
 
 /// C's `%.<p>g`
+/// C's `%e`: 6 decimals and an exponent of at least two digits (1.335280e+02)
+pub fn fmt_e(v: f64) -> String {
+    if !v.is_finite() {
+        return format!("{v}");
+    }
+    let r = format!("{v:.6e}");
+    let (m, e) = r.split_once('e').unwrap_or((&r, "0"));
+    let (sign, d) = match e.strip_prefix('-') {
+        Some(d) => ('-', d),
+        None => ('+', e),
+    };
+    format!("{m}e{sign}{d:0>2}")
+}
+
 pub fn fmt_g(v: f64, p: usize) -> String {
     if v == 0.0 {
         return if v.is_sign_negative() { "-0" } else { "0" }.into();
@@ -1504,6 +1523,14 @@ fn rigid_value(s: &StaticSolver, react: &Reactions, b: usize, f: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn e_format() {
+        assert_eq!(fmt_e(133.528), "1.335280e+02");
+        assert_eq!(fmt_e(0.0), "0.000000e+00");
+        assert_eq!(fmt_e(-4.095984e-2), "-4.095984e-02");
+        assert_eq!(fmt_e(1.5e-120), "1.500000e-120");
+    }
 
     #[test]
     fn g_format() {

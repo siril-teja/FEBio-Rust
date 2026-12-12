@@ -42,8 +42,8 @@ class TestRun(unittest.TestCase):
     def test_run_summary_plot_determinism(self):
         with tempfile.TemporaryDirectory() as d:
             feb = make_model(d)
-            a = fr.run(feb, solver="rust", threads=2, workdir=os.path.join(d, "a"), check=True)
-            b = fr.run(feb, solver="rust", threads=1, workdir=os.path.join(d, "b"), check=True)
+            a = fr.run(feb, solver="rust", threads=2, workdir=os.path.join(d, "a"), check=True, engine="febio")
+            b = fr.run(feb, solver="rust", threads=1, workdir=os.path.join(d, "b"), check=True, engine="febio")
             s = a.summary()
             self.assertTrue(s["ok"])
             self.assertGreater(s["iterations"], 0)
@@ -58,8 +58,8 @@ class TestRun(unittest.TestCase):
             feb = make_model(d, steps=2)
             cases = fr.grid({"Control/time_steps": [1, 2]})
             self.assertEqual(cases, [{"Control/time_steps": 1}, {"Control/time_steps": 2}])
-            par = fr.sweep(feb, cases, os.path.join(d, "par"), threads=1, jobs=2)
-            seq = fr.sweep(feb, cases, os.path.join(d, "seq"), threads=1, jobs=1)
+            par = fr.sweep(feb, cases, os.path.join(d, "par"), threads=1, jobs=2, engine="febio")
+            seq = fr.sweep(feb, cases, os.path.join(d, "seq"), threads=1, jobs=1, engine="febio")
             self.assertTrue(all(r.ok for r in par + seq))
             self.assertEqual([len(r.plot(last_only=False).states) for r in par], [2, 3])
             for a, b in zip(par, seq):
@@ -70,10 +70,11 @@ class TestRun(unittest.TestCase):
             bad = os.path.join(d, "bad.feb")
             with open(bad, "w") as f:
                 f.write("<febio_spec version='4.0'><Nonsense/></febio_spec>")
-            r = fr.run(bad, workdir=d)
-            self.assertFalse(r.ok)
-            with self.assertRaises(RuntimeError):
-                fr.run(bad, workdir=d, check=True)
+            for engine in ("febio", "auto"):   # auto: the core rejects it, febio4 reports it
+                r = fr.run(bad, workdir=d, engine=engine)
+                self.assertFalse(r.ok)
+                with self.assertRaises(RuntimeError):
+                    fr.run(bad, workdir=d, check=True, engine=engine)
 
 
 try:
@@ -111,7 +112,8 @@ class TestCore(unittest.TestCase):
     def test_text_input_errors_and_failure(self):
         with tempfile.TemporaryDirectory() as d:
             feb = make_model(d)
-            text = open(feb).read()
+            with open(feb) as f:
+                text = f.read()
             r = core._module().solve(text=text, threads=2)
             self.assertTrue(r["ok"])
             with self.assertRaises(ValueError):
@@ -131,13 +133,39 @@ class TestCore(unittest.TestCase):
             for x, y in zip(par, seq):
                 self.assertTrue(np.array_equal(x.u, y.u))
 
+    def test_auto_engine_uses_the_core(self):
+        with tempfile.TemporaryDirectory() as d:
+            feb = make_model(d)
+            r = fr.run(feb, threads=2, workdir=os.path.join(d, "auto"), check=True)
+            self.assertIsInstance(r, core.CoreResult)
+            s = r.summary()
+            self.assertEqual(s["engine"], "core")
+            self.assertTrue(s["ok"])
+            self.assertEqual(s["equations"], r.equations)
+            self.assertIsNotNone(s["time_total"])
+            # the log holds FEBio's step, iteration and termination lines
+            self.assertIn("N O R M A L   T E R M I N A T I O N", r.log)
+            self.assertEqual(r.log.count("------- converged at time"), 2)
+            self.assertEqual(r.log.count("Nonlinear solution status"), s["iterations"])
+
+    @unittest.skipIf(FEBIO is None, "febio4 not found")
+    def test_auto_engine_falls_back_to_febio4(self):
+        with tempfile.TemporaryDirectory() as d:
+            feb = make_model(d)
+            dyn = os.path.join(d, "dyn.feb")
+            fr.set_values(feb, dyn, {"Control/analysis": "DYNAMIC"})
+            with self.assertRaises(ValueError):
+                fr.run(dyn, workdir=os.path.join(d, "core"), engine="core")
+            r = fr.run(dyn, workdir=os.path.join(d, "auto"))
+            self.assertIsInstance(r, fr.Result)
+
     @unittest.skipIf(FEBIO is None, "febio4 not found")
     def test_matches_febio4(self):
         import numpy as np
         with tempfile.TemporaryDirectory() as d:
             feb = make_model(d)
             c = core.solve(feb, threads=2, workdir=os.path.join(d, "core"), check=True)
-            f = fr.run(feb, solver="rust", threads=2, workdir=os.path.join(d, "febio"), check=True)
+            f = fr.run(feb, solver="rust", threads=2, workdir=os.path.join(d, "febio"), check=True, engine="febio")
             self.assertEqual(c.summary()["iterations"], f.summary()["iterations"])
             uc = np.array(next(iter(c.plot().last["displacement"].values())))
             uf = np.array(next(iter(f.plot().last["displacement"].values())))

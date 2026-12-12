@@ -25,6 +25,32 @@ FEBio-Rust is a solid-mechanics fork of [FEBio](https://github.com/febiosoftware
 
 ## Quick start
 
+### Rust FE core (default engine)
+
+The Rust core (`rust/febio_core`) solves static solid-mechanics models in-process:
+- hex8, tet4 and tet10 elements;
+- neo-Hookean, orthotropic, Holmes–Mow and fiber mixtures;
+- rigid bodies, springs and pressure loads;
+- sliding-elastic, sliding2 and node-on-facet contact.
+
+It reads the same `.feb` files and writes FEBio's log and plot files. It needs only Rust; no C++ build or MKL.
+
+```sh
+cd rust/febio_core && cargo build --release --bin febio-rs
+./target/release/febio-rs -i model.feb -threads 8     # model.log + model.xplt (FEBio Studio)
+```
+
+From Python, `febio_rs.run` uses the core by default. It falls back to `febio4` when a model needs a feature the core lacks (the core refuses such models rather than ignoring the feature):
+
+```python
+from febio_rs import core; core.build()   # once (needs cargo, NumPy)
+import febio_rs as fr                     # PYTHONPATH=python
+r = fr.run("model.feb", threads=4, check=True)
+r.u, r.qoi()                              # NumPy displacements; range of motion, IDP, facet forces
+```
+
+### FEBio (C++ reference)
+
 Requires CMake ≥ 3.16, a C++17 compiler and Rust (`cargo`). MKL is optional; it adds the PARDISO solver.
 
 ```sh
@@ -48,11 +74,11 @@ The build is portable (generic x86-64; the dense kernels pick AVX2/AVX-512 at ru
 
 Solver options: `nthreads`, `ordering` (0 = METIS, 1 = AMD), `refine`, `pivot_eps`, `print_level`. For an MKL build, see [BUILD.md](BUILD.md) and `ci/rust/setup-mkl.sh`.
 
-From Python (standard library only, see [python/README.md](python/README.md)):
+From Python, `engine="febio"` runs the C++ reference (see [python/README.md](python/README.md)):
 
 ```python
 import febio_rs as fr            # PYTHONPATH=python
-r = fr.run("model.feb", solver="rust", threads=4, check=True)
+r = fr.run("model.feb", solver="rust", threads=4, check=True, engine="febio")
 r.summary(); r.qoi()             # iterations and timings; range of motion, IDP, facet forces
 ```
 
@@ -79,7 +105,7 @@ How the deterministic mode works:
 | Path | Contents |
 |---|---|
 | `rust/febio_rs_solver/` | Rust solver crate (C ABI, tests) |
-| `rust/febio_core/` | Rust FE core (Phase 4): `.feb` reader, solid elements, materials, springs, pressure loads, rigid bodies, sliding-elastic, sliding2 and node-on-facet contact; static solver (solids, rigid bodies, BCs, springs, pressure loads, contact) that solves the Finley spine models; FEBio `.xplt` plot and log output |
+| `rust/febio_core/` | Rust FE core, the default engine: `.feb` reader, solid elements, materials, springs, pressure loads, rigid bodies, sliding-elastic, sliding2 and node-on-facet contact; static solver that solves the Finley spine models; FEBio `.xplt` plot and log output; the `febio-rs` executable |
 | `rust/febio_py/` | Python bindings (PyO3) of the Rust FE core: `febio_rs.core` |
 | `NumCore/RustSolver.*` | FEBio wrapper for the Rust solver |
 | `python/febio_rs/` | Python driver: run `febio4` or the in-process Rust core, read log and plot files, spine QoIs ([python/README.md](python/README.md)) |
