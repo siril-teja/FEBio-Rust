@@ -105,6 +105,11 @@ pub fn shape_deriv(kind: &ElemType, r: f64, s: f64, t: f64) -> Vec<[f64; 3]> {
     }
 }
 
+/// Element types the core can integrate (shape functions and a default rule).
+pub fn supported(kind: &ElemType) -> bool {
+    matches!(kind, ElemType::Hex8 | ElemType::Tet4 | ElemType::Tet10)
+}
+
 /// FEBio's default integration rule for an element type: points (r, s, t) and weights.
 pub fn default_rule(kind: &ElemType) -> (Vec<[f64; 3]>, Vec<f64>) {
     match kind {

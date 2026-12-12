@@ -1,4 +1,5 @@
 //! Static solver tests (ROADMAP 4.1a); FEBio comparisons: rust/bench/core/scheck.py.
+use febio_core::model::ElemType;
 use febio_core::read_str;
 use febio_core::solver::{Control, StaticSolver};
 
@@ -74,4 +75,18 @@ fn controls_and_determinism() {
     ))
     .unwrap();
     assert!(Control::from_model(&bad).is_err());
+}
+
+/// element types the core cannot integrate are refused, deformable or rigid,
+/// never skipped (the Python "auto" engine then falls back to febio4)
+#[test]
+fn unsupported_element_types_are_refused() {
+    let txt = cube(1.1, "");
+    assert!(txt.contains("<Elements type=\"hex8\""));
+    let mut m = read_str(&txt).unwrap();
+    for kind in [ElemType::Hex20, ElemType::Penta6, ElemType::Quad4] {
+        m.blocks[0].kind = kind.clone();
+        let e = StaticSolver::new(&m, 1).err().expect("must be refused");
+        assert!(e.contains(&format!("element type {kind:?}")), "{e}");
+    }
 }
