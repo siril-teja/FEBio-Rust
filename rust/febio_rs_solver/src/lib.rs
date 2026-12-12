@@ -122,6 +122,51 @@ pub struct Solver {
     pub stats: Stats,
 }
 
+/// Return freed heap pages to the operating system (glibc `malloc_trim`; a no-op
+/// elsewhere). The symbolic analysis and the pattern build free much more than they
+/// keep, and glibc would otherwise hold those pages for the rest of the run, adding
+/// to the peak resident memory.
+pub fn release_free_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+/// heap bytes held by a vector (its capacity)
+#[allow(clippy::ptr_arg)]
+pub fn vec_bytes<T>(v: &Vec<T>) -> usize {
+    v.capacity() * std::mem::size_of::<T>()
+}
+
+macro_rules! vb {
+    ($v:expr) => {
+        vec_bytes(&$v)
+    };
+}
+
+impl symbolic::Symbolic {
+    /// heap bytes of the symbolic analysis
+    pub fn memory(&self) -> usize {
+        vb!(self.perm)
+            + vb!(self.iperm)
+            + vb!(self.sn_begin)
+            + vb!(self.rows_ptr)
+            + vb!(self.rows)
+            + vb!(self.val_ptr)
+            + vb!(self.sn_parent)
+            + vb!(self.sn_children_ptr)
+            + vb!(self.sn_children)
+            + vb!(self.roots)
+            + vb!(self.amap_ptr)
+            + vb!(self.amap)
+            + vb!(self.upd_ptr)
+            + vb!(self.upd)
+            + vb!(self.subtree_flops)
+            + vb!(self.first_desc)
+    }
+}
+
 impl Solver {
     pub fn new(nthreads: usize) -> Solver {
         let nthreads = if nthreads == 0 {
@@ -147,6 +192,55 @@ impl Solver {
             reuse_ordering: true,
             kind: Kind::None,
             stats: Stats::default(),
+        }
+    }
+
+    /// heap bytes held by the solver, by part: ("matrix", copy of A's pattern and values),
+    /// ("symbolic", ordering, supernodes, scatter maps), ("factor", L and D or L and U),
+    /// ("fallback", partial-pivoting LU, if used)
+    pub fn memory(&self) -> Vec<(&'static str, usize)> {
+        match &self.kind {
+            Kind::None => Vec::new(),
+            Kind::Symmetric {
+                colptr,
+                rowidx,
+                sym,
+                sched,
+                num,
+                vals,
+            } => vec![
+                ("matrix", vb!(colptr) + vb!(rowidx) + vb!(vals)),
+                ("symbolic", sym.memory() + vb!(sched.0) + vb!(sched.1)),
+                ("factor", num.as_ref().map_or(0, |f| vb!(f.l) + vb!(f.d))),
+            ],
+            Kind::Unsymmetric {
+                rowptr,
+                colidx,
+                vorder,
+                vals,
+                sym,
+                lsym,
+                sched,
+                num,
+                fallback,
+                ..
+            } => vec![
+                (
+                    "matrix",
+                    vb!(rowptr) + vb!(colidx) + vb!(vorder) + vb!(vals),
+                ),
+                (
+                    "symbolic",
+                    sym.memory()
+                        + vb!(lsym.ut_ptr)
+                        + vb!(lsym.amap_ptr)
+                        + vb!(lsym.amap)
+                        + vb!(sched.0)
+                        + vb!(sched.1),
+                ),
+                ("factor", num.as_ref().map_or(0, |f| vb!(f.l) + vb!(f.ut))),
+                ("fallback", usize::from(fallback.is_some())),
+            ],
         }
     }
 
@@ -302,7 +396,25 @@ impl Solver {
         Ok(())
     }
 
+    /// [`Solver::factor`], taking ownership of the values (the symmetric solver keeps
+    /// them for refinement without a copy)
+    pub fn factor_vec(&mut self, vals: Vec<f64>) -> Result<(), String> {
+        if !matches!(self.kind, Kind::Symmetric { .. }) {
+            return self.factor(&vals);
+        }
+        let r = self.factor_impl(&vals, false);
+        if let Kind::Symmetric { vals: v, .. } = &mut self.kind {
+            *v = vals;
+        }
+        r
+    }
+
     pub fn factor(&mut self, vals: &[f64]) -> Result<(), String> {
+        self.factor_impl(vals, true)
+    }
+
+    /// `copy`: keep a copy of the symmetric values (refinement needs A)
+    fn factor_impl(&mut self, vals: &[f64], copy: bool) -> Result<(), String> {
         let t0 = Instant::now();
         // Pivots smaller than pivot_eps * max|A_ij| are perturbed. The default is 1e-13 for
         // both factorizations: the threshold is relative to the largest entry of the unscaled
@@ -332,7 +444,11 @@ impl Solver {
                     return Err("value array has wrong length".into());
                 }
                 v.clear();
-                v.extend_from_slice(vals);
+                if copy {
+                    v.extend_from_slice(vals);
+                } else {
+                    v.shrink_to_fit();
+                }
                 if let Ok(path) = std::env::var("FRS_DUMP") {
                     dump_lower(&path, colptr, rowidx, vals);
                 }

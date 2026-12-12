@@ -579,6 +579,8 @@ struct Part<'a> {
 
 /// marks an element-matrix entry that is not assembled
 const NO_POS: u32 = u32::MAX;
+/// symmetric position cache: the entry comes from ke[j][i] (see `build_position_cache`)
+const FROM_LOWER: u32 = 1 << 31;
 
 /// Wall time (seconds) per solver phase.
 #[derive(Clone, Debug, Default)]
@@ -1071,6 +1073,8 @@ impl<'a> StaticSolver<'a> {
         self.ptr = ptr;
         self.idx = idx;
         self.build_position_cache();
+        drop((cols, p32, i32s));
+        febio_rs_solver::release_free_heap();
         Ok(())
     }
 
@@ -1093,18 +1097,40 @@ impl<'a> StaticSolver<'a> {
                         return Vec::new();
                     }
                     let n = lm.len();
+                    if sym {
+                        // packed upper triangle of the element matrix (i <= j): position
+                        // of the entry, FROM_LOWER set when ke[j][i] is the one FEBio
+                        // assembles (equation of i below that of j)
+                        let mut out = Vec::with_capacity(n * (n + 1) / 2);
+                        for i in 0..n {
+                            for j in i..n {
+                                if lm[i] < 0 || lm[j] < 0 {
+                                    out.push(NO_POS);
+                                    continue;
+                                }
+                                let (a, b) = (lm[i] as usize, lm[j] as usize);
+                                let (row, col, flip) = if a >= b {
+                                    (a, b, 0)
+                                } else {
+                                    (b, a, FROM_LOWER)
+                                };
+                                let q = self.pos_mm(col, row) as u32;
+                                assert!(q < FROM_LOWER, "matrix too large for the position cache");
+                                out.push(q | flip);
+                            }
+                        }
+                        return out;
+                    }
                     let mut out = vec![NO_POS; n * n];
                     for i in 0..n {
                         if lm[i] < 0 {
                             continue;
                         }
                         for j in 0..n {
-                            if lm[j] < 0 || (sym && lm[i] < lm[j]) {
+                            if lm[j] < 0 {
                                 continue;
                             }
-                            let (row, col) = (lm[i] as usize, lm[j] as usize);
-                            let (major, minor) = if sym { (col, row) } else { (row, col) };
-                            out[i * n + j] = self.pos_mm(major, minor) as u32;
+                            out[i * n + j] = self.pos_mm(lm[i] as usize, lm[j] as usize) as u32;
                         }
                     }
                     out
@@ -1905,6 +1931,7 @@ impl<'a> StaticSolver<'a> {
             // element matrices are computed in parallel, chunk by chunk, and assembled in
             // element order by threads that own disjoint column ranges
             const CHUNK: usize = 1024;
+            let sym = self.ctrl.symmetric;
             let xr = &x;
             let mut parts = self.parts(&mut vals, &mut fd, self.nthreads);
             let (mut tcomp, mut tscat) = (0.0, 0.0);
@@ -1931,6 +1958,29 @@ impl<'a> StaticSolver<'a> {
                                     let rows: Vec<Vec<f64>> =
                                         ke.chunks(m).map(|r| r.to_vec()).collect();
                                     me.assemble_nodes(p, &b.elems[e].0, &rows, ui, xr);
+                                    continue;
+                                }
+                                if sym {
+                                    let n = ke.len().isqrt();
+                                    let mut k = 0;
+                                    for i in 0..n {
+                                        for j in i..n {
+                                            let q = pc[k];
+                                            k += 1;
+                                            if q == NO_POS {
+                                                continue;
+                                            }
+                                            let rel =
+                                                ((q & !FROM_LOWER) as usize).wrapping_sub(p.off);
+                                            if rel < len {
+                                                p.vals[rel] += if q & FROM_LOWER != 0 {
+                                                    ke[j * n + i]
+                                                } else {
+                                                    ke[i * n + j]
+                                                };
+                                            }
+                                        }
+                                    }
                                     continue;
                                 }
                                 for (&q, &v) in pc.iter().zip(ke) {
@@ -2002,7 +2052,7 @@ impl<'a> StaticSolver<'a> {
         }
         let t3 = Instant::now();
         self.prof.ref_other += (t3 - t2).as_secs_f64();
-        self.lin.factor(&vals).map_err(StepError::Linear)?;
+        self.lin.factor_vec(vals).map_err(StepError::Linear)?;
         self.prof.factor += t3.elapsed().as_secs_f64();
         self.fd = fd;
         self.nref += 1;
@@ -2314,6 +2364,43 @@ impl<'a> StaticSolver<'a> {
         self.ui_step = vec![0.0; self.neq];
         self.naug = naug;
         Ok((niter, self.ntotref, self.nrhs))
+    }
+    /// heap bytes held by the solver's large buffers, by part (ROADMAP 6.7): the matrix
+    /// pattern, the element-matrix position cache, element data (connectivity, axes,
+    /// integration points, reference gradients), quasi-Newton vectors, and the linear
+    /// solver's own parts ("lin: matrix", "lin: symbolic", "lin: factor"). The values
+    /// array of the stiffness matrix exists only while a reformation runs.
+    pub fn memory(&self) -> Vec<(String, usize)> {
+        use febio_rs_solver::vec_bytes as vb;
+        let ecache = self
+            .ecache
+            .iter()
+            .map(|b| vb(b) + b.iter().map(vb).sum::<usize>())
+            .sum();
+        let elems = self
+            .blocks
+            .iter()
+            .map(|b| {
+                vb(&b.elems)
+                    + b.elems.iter().map(|(c, _, x)| vb(c) + vb(x)).sum::<usize>()
+                    + vb(&b.g0)
+                    + b.g0.iter().map(vb).sum::<usize>()
+            })
+            .sum();
+        let qn = vb(&self.v) + vb(&self.w) + self.v.iter().chain(&self.w).map(vb).sum::<usize>();
+        let mut out = vec![
+            ("pattern".to_string(), vb(&self.ptr) + vb(&self.idx)),
+            ("element positions".to_string(), ecache),
+            ("elements".to_string(), elems),
+            ("quasi-Newton".to_string(), qn),
+        ];
+        out.extend(
+            self.lin
+                .memory()
+                .into_iter()
+                .map(|(k, v)| (format!("lin: {k}"), v)),
+        );
+        out
     }
 
     /// Spine quantities of interest at the current state, as rust/bench/qoi.py defines

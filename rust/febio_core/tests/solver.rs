@@ -19,6 +19,18 @@ fn uniaxial_stretch_is_homogeneous() {
     let mut s = StaticSolver::new(&m, 1).unwrap();
     s.solve().unwrap();
     assert_eq!(s.steps.len(), 4);
+    // memory breakdown (ROADMAP 6.7): every large buffer is accounted for
+    let mem: std::collections::HashMap<String, usize> = s.memory().into_iter().collect();
+    for k in [
+        "pattern",
+        "element positions",
+        "elements",
+        "lin: matrix",
+        "lin: symbolic",
+        "lin: factor",
+    ] {
+        assert!(mem[k] > 0, "{k}");
+    }
     // lateral stretch from sigma_xx = 0: mu (b_xx - 1) + lambda ln J = 0, b_xx = l^2, J = lam l^2
     let (e, v) = (1.0f64, 0.3f64);
     let (mu, la) = (e / (2.0 * (1.0 + v)), e * v / ((1.0 + v) * (1.0 - 2.0 * v)));

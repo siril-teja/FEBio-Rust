@@ -51,7 +51,7 @@ pub struct Symbolic {
     pub roots: Vec<usize>,
     /// A entry scatter: for supernode s, entries amap[amap_ptr[s]..amap_ptr[s+1]] = (index into A values, position in panel)
     pub amap_ptr: Vec<usize>,
-    pub amap: Vec<(usize, usize)>,
+    pub amap: Vec<(u32, u32)>,
     pub upd_ptr: Vec<usize>,
     pub upd: Vec<Update>,
     /// accumulated flop estimate per subtree (used for scheduling decisions)
@@ -553,7 +553,9 @@ pub fn analyze_with_hint(
         amap_ptr[s + 1] = amap_ptr[s] + acount[s];
     }
     let mut apos = amap_ptr.clone();
-    let mut amap = vec![(0usize, 0usize); amap_ptr[ns]];
+    let mut amap = vec![(0u32, 0u32); amap_ptr[ns]];
+    let narrow =
+        |v: usize| u32::try_from(v).map_err(|_| "matrix too large (u32 index)".to_string());
     // per-supernode local row lookup: rows inside the supernode are direct, others by binary search
     for j in 0..n {
         for t in a.colptr[j]..a.colptr[j + 1] {
@@ -575,7 +577,7 @@ pub fn analyze_with_hint(
                 }
             };
             let lc = lo - b;
-            amap[apos[s]] = (t, lc * m + lr);
+            amap[apos[s]] = (narrow(t)?, narrow(lc * m + lr)?);
             apos[s] += 1;
         }
     }

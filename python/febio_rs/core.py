@@ -92,6 +92,9 @@ class CoreResult:
         self.steps = out["steps"]
         self.rigid = out["rigid"]
         self._qoi = out["qoi"]
+        #: heap bytes of the solver's large buffers by part (matrix pattern, element caches,
+        #: linear solver matrix / symbolic / factor) at the end of the run
+        self.memory = dict(out.get("memory", {}))
 
     @property
     def log(self):

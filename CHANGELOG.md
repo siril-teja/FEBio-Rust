@@ -12,6 +12,14 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.3.1] - 2026-12-12
+
+### Changed
+- **Lower peak memory** (ROADMAP 6.7), results bit-identical: freed heap is returned to the OS after each symbolic analysis (glibc `malloc_trim`); the element-matrix position cache keeps one entry per symmetric pair; the symbolic scatter map uses 32-bit indices; the stiffness values move into the linear solver instead of being copied. Peak RSS, Finley 59F, 100 steps, 4 threads: L4–L5 540 → 474 MB (−12%), L1–L5 4,048 → 3,846 MB (−5%); QoI records identical at every step.
+
+### Added
+- `StaticSolver::memory()` and the Python result's `memory`: heap bytes of the solver's large buffers by part (pattern, element caches, quasi-Newton vectors, linear-solver matrix, symbolic analysis and factor).
+
 ## [3.3.0] - 2026-12-12
 
 ### Added
