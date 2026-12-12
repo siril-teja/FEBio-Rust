@@ -26,6 +26,8 @@ struct Outcome {
     /// rigid material id, position, rotation quaternion (x, y, z, w)
     rigid: Vec<(i64, [f64; 3], [f64; 4])>,
     qoi: febio_core::solver::Qoi,
+    /// heap bytes of the solver's large buffers, by part
+    memory: Vec<(String, usize)>,
     elapsed: f64,
 }
 
@@ -117,6 +119,7 @@ fn run(
             .collect(),
         rigid,
         qoi: s.qoi(),
+        memory: s.memory(),
         elapsed,
     })
 }
@@ -141,7 +144,8 @@ fn nx3<'py>(py: Python<'py>, v: Vec<f64>) -> PyResult<Bound<'py, PyArray2<f64>>>
 /// node_ids (n), x0 (n x 3),
 /// u (n x 3, final displacements), steps (list of dict(time, iterations, reformations,
 /// rhs_evaluations, augmentations, retries)), rigid (list of dict(id, position, q)),
-/// qoi (dict(rom_deg={id: deg}, idp={material: mean pressure}, facet_force={surface: |F|})).
+/// qoi (dict(rom_deg={id: deg}, idp={material: mean pressure}, facet_force={surface: |F|})),
+/// memory (dict: heap bytes of the solver's large buffers by part, at the end of the run).
 /// A run that stops early (no convergence) returns ok=False with the state reached;
 /// errors in the input raise ValueError.
 #[pyfunction]
@@ -165,6 +169,11 @@ fn solve<'py>(
     d.set_item("equations", o.neq)?;
     d.set_item("elapsed", o.elapsed)?;
     d.set_item("plot_format", o.plot_format)?;
+    let mem = PyDict::new(py);
+    for (k, v) in &o.memory {
+        mem.set_item(k, v)?;
+    }
+    d.set_item("memory", mem)?;
     d.set_item("node_ids", o.node_ids.into_pyarray(py))?;
     d.set_item("x0", nx3(py, o.x0)?)?;
     d.set_item("u", nx3(py, o.u)?)?;

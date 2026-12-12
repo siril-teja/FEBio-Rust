@@ -406,7 +406,7 @@ impl<'a> Ctx<'a> {
             let raw = unsafe { std::slice::from_raw_parts_mut(base.0.add(off), m * k) };
             raw.fill(0.0);
             for &(t, pos) in &sym.amap[sym.amap_ptr[s]..sym.amap_ptr[s + 1]] {
-                raw[pos] += self.avals[t];
+                raw[pos as usize] += self.avals[t as usize];
             }
         }
         // 2. left-looking updates from descendants
