@@ -63,6 +63,7 @@ fn run(
     let written = plot.as_ref().map(|_| match format {
         PlotFormat::Xplt => "xplt",
         PlotFormat::Vtk => "vtk",
+        PlotFormat::VtkGz => "vtk.gz",
     });
     if plot.is_some() || log.is_some() || record.is_some() {
         let mut o = Output::with_format(

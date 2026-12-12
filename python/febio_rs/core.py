@@ -146,7 +146,7 @@ class CoreResult:
         """The plot file (febio_rs.xplt.Plot)."""
         if not self.xplt_path:
             raise ValueError("solved with plot=False")
-        if getattr(self, "plot_format", "xplt") == "vtk":
+        if getattr(self, "plot_format", "xplt") in ("vtk", "vtk.gz"):
             raise ValueError("solved with plot_format='vtk': read the .vtk files "
                              "(<stem>.N.vtk, <stem>.vtk.series) with ParaView or meshio")
         return read_xplt(self.xplt_path, last_only=last_only)
@@ -171,7 +171,7 @@ def solve(feb, threads=1, plot=True, log=True, workdir=None, check=False, plot_f
     plot/log  True: write <stem>.xplt (or <stem>.N.vtk) / <stem>.log next to the model;
               a path: write there; False: no file. qoi(), u and steps do not need either.
     plot_format  "xplt" (binary, FEBio Studio) or "vtk" (ASCII, one file per state plus
-              <stem>.vtk.series, ParaView); None: the model's <plotfile type>
+              <stem>.vtk.series, ParaView), "vtk.gz" (the same, gzip-compressed); None: the model's <plotfile type>
     record    True: write the per-step QoI record <stem>.qoi.csv (ROM, IDP, facet force per
               converged step, with the input's SHA-256 and the run's metadata); a path:
               write there; False: none
@@ -186,8 +186,8 @@ def solve(feb, threads=1, plot=True, log=True, workdir=None, check=False, plot_f
             shutil.copyfile(feb, dst)
         feb = dst
     stem = os.path.splitext(feb)[0]
-    if plot_format not in (None, "xplt", "febio", "vtk"):
-        raise ValueError(f"plot_format must be 'xplt' or 'vtk', not {plot_format!r}")
+    if plot_format not in (None, "xplt", "febio", "vtk", "vtk.gz"):
+        raise ValueError(f"plot_format must be 'xplt', 'vtk' or 'vtk.gz', not {plot_format!r}")
     pp = stem + ".xplt" if plot is True else (os.path.abspath(plot) if plot else None)
     lp = stem + ".log" if log is True else (os.path.abspath(log) if log else None)
     rp = stem + ".qoi.csv" if record is True else (os.path.abspath(record) if record else None)
@@ -203,7 +203,7 @@ def solve(feb, threads=1, plot=True, log=True, workdir=None, check=False, plot_f
     r.peak_rss_mb = _mem.process_peak_mb()
     r.rss_growth_mb = max(0.0, (r.peak_rss_mb or 0.0) - rss0) if r.peak_rss_mb else None
     r.plot_format = out.get("plot_format")
-    if r.plot_format == "vtk":
+    if r.plot_format in ("vtk", "vtk.gz"):
         # <stem>.N.vtk per state; xplt_path names the series file
         r.xplt_path = os.path.splitext(pp)[0] + ".vtk.series"
     if check and not r.ok:

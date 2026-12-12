@@ -74,7 +74,7 @@ rs = fr.sweep("model.feb", cases, "runs", threads=2, jobs=4, engine="core")
 - **Determinism:** results are bitwise identical for any `threads` and any scheduling, and identical to `rust/febio_core/examples/solve`.
 - **Options:**
   - `plot=False` / `log=False` skip the files; a path writes them there.
-  - `plot_format="xplt"` (binary, FEBio Studio) or `"vtk"` (ASCII, ParaView; `plot()` reads only `.xplt`); default: the model's `<plotfile type>`. Contact variables go to `<stem>.surface.N.vtk` (contact facets only). `<plot_stride>` and `<output_stride>` thin the plot and log states.
+  - `plot_format="xplt"` (binary, FEBio Studio) or `"vtk"` (ASCII, ParaView; `plot()` reads only `.xplt`) or `"vtk.gz"` (the same gzipped, ~2.6× smaller; `gunzip` before opening the `.vtk.series` in ParaView); default: the model's `<plotfile type>`. Contact variables go to `<stem>.surface.N.vtk` (contact facets only). `<plot_stride>` and `<output_stride>` thin the plot and log states.
   - `fr.run(..., plot=False, plot_format=...)` and `fr.sweep(..., plot=False)` pass these to the core; `febio4` always writes the model's plot file (its `qoi()` reads it).
   - `record=True` (default in `core.solve`, `fr.run`, `fr.sweep`) writes `<stem>.qoi.csv`: ROM, IDP and facet force per converged step plus metadata (release, input SHA-256, equations, threads, status, wall time); `r.record_path` names it, `record=False` turns it off. With `febio4` the same file is built from the log and plot file (one row per plot state; `fr.write_qoi_record(feb, xplt, log_text, path)`).
   - `run --engine core` on the command line.

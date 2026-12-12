@@ -12,6 +12,30 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.6.0] - 2026-12-12
+
+### Added
+- **Compact VTK output** (ROADMAP 6.6):
+  - Stress is written as a 6-component field (xx yy zz xy yz xz) instead of a 9-component tensor.
+  - `-plot-format vtk.gz` (Python `plot_format="vtk.gz"`) writes gzip-compressed `.vtk.gz` files: the same text after `zcat`/`gunzip`, using the pure-Rust `flate2` backend.
+  - The `.vtk.series` files list the plain `.vtk` names, which is what ParaView opens after `gunzip`.
+  - Compression and writing run on a background thread, so the solver does not wait for the disk.
+  - 59F L4–L5, 100 steps, 4 threads:
+
+    | output | disk | wall |
+    |---|---|---|
+    | none | 1 MB | 62.3 s |
+    | xplt | 223 MB | 62.9 s |
+    | vtk | 909 MB | 67.9 s |
+    | vtk.gz | 351 MB (1.6× xplt) | 67.7 s |
+
+  - QoIs are identical in all four: ROM 4.043286182°, IDP −0.7536449994.
+  - Writing the mesh once per series is dropped: ParaView's legacy VTK series needs the mesh in every file.
+- Python package 0.7.0.
+
+### Changed
+- `flate2 =1.1.11` (MIT OR Apache-2.0) added; `Licence.md` now lists 103 crates.
+
 ## [3.5.3] - 2026-12-12
 
 ### Documentation

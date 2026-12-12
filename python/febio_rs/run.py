@@ -96,7 +96,7 @@ def run(feb, febio=None, solver=None, threads=None, deterministic=True, config=N
     check         raise RuntimeError unless the run terminates normally.
     plot          Rust core only: False writes no plot file (qoi(), summary() and data()
                   do not need it). febio4 always writes the model's plot file.
-    plot_format   Rust core only: "xplt" or "vtk" (ASCII); None: the model's <plotfile type>.
+    plot_format   Rust core only: "xplt", "vtk" (ASCII) or "vtk.gz"; None: the model's <plotfile type>.
     record        True (default): write the per-step QoI record <stem>.qoi.csv (both
                   engines; febio4: one row per plot state); a path: write there; False: none.
     Returns a febio_rs.Result (febio4) or a febio_rs.core.CoreResult (same methods).
