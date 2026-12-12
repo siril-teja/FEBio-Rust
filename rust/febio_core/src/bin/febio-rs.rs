@@ -1,7 +1,7 @@
 //! febio-rs: run a .feb model with the Rust FE core, FEBio style (ROADMAP 5.4).
 //!
 //! usage: febio-rs -i FILE.feb [-o FILE.log] [-p FILE.xplt] [-plot-format xplt|vtk|none]
-//!                 [-threads N] [-silent]
+//!                 [-threads N] [-silent] [-version]
 //!
 //! Writes FEBio's log file (step and iteration lines, `<logfile>` data records, iteration
 //! statistics, timings and the termination banner) and plot file, by default next to the
@@ -14,8 +14,11 @@ use febio_core::solver::StaticSolver;
 use std::path::{Path, PathBuf};
 use std::process::exit;
 
+/// FEBio-Rust release (the repository's VERSION file)
+const VERSION: &str = include_str!("../../../../VERSION");
+
 const USAGE: &str = "usage: febio-rs -i FILE.feb [-o FILE.log] [-p FILE.xplt] \
-                     [-plot-format xplt|vtk|none] [-threads N] [-silent]";
+                     [-plot-format xplt|vtk|none] [-threads N] [-silent] [-version]";
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
@@ -56,6 +59,10 @@ fn main() {
                 silent = true;
                 i += 1;
                 continue;
+            }
+            "-version" | "--version" | "-v" => {
+                println!("febio-rs {}", VERSION.trim());
+                return;
             }
             "-h" | "-help" | "--help" => {
                 println!("{USAGE}");

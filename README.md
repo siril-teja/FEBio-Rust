@@ -23,6 +23,43 @@ FEBio-Rust is a solid-mechanics fork of [FEBio](https://github.com/febiosoftware
 | **Reproducible** | Byte-identical output on every run (default). With the Rust solver, also for any thread count. |
 | **Gated** | Every change is a pull request; CI checks accuracy, reproducibility and versioning. |
 
+## Installation
+
+Every merge into `main` is a numbered release (`VERSION`, [CHANGELOG](CHANGELOG.md)). Each release is published on [GitHub Releases](https://github.com/siril-teja/FEBio-Rust/releases) as tag `vX.Y.Z`, with prebuilt `febio-rs` binaries (Linux x86-64 and arm64, macOS arm64), the source archive and SHA-256 checksums.
+
+### Installer (recommended)
+
+```sh
+# latest release: febio-rs into ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/siril-teja/FEBio-Rust/main/install.sh | bash
+
+# a specific version, plus the Python package with the in-process core
+curl -fsSL https://raw.githubusercontent.com/siril-teja/FEBio-Rust/main/install.sh | bash -s -- 3.2.0 --python
+
+febio-rs -version
+```
+
+| option | effect |
+|---|---|
+| `VERSION` | a release such as `3.2.0` (default: latest). Versions without a prebuilt binary for your platform are built from source. |
+| `--prefix DIR` | install into `DIR/bin` and `DIR/share/febio-rust/VERSION` (default `~/.local`) |
+| `--from-source` | build with `cargo` from the tagged source instead of downloading the binary |
+| `--python` | also build the Python core extension and put `febio_rs` on the user's Python path |
+
+Requirements: `curl`, `tar`. `--from-source` and `--python` need Rust ([rustup.rs](https://rustup.rs)); `--python` also needs Python ≥ 3.9 with NumPy. Downloads are verified against the release's `SHA256SUMS`.
+
+### From a clone
+
+```sh
+git clone --branch v3.2.0 https://github.com/siril-teja/FEBio-Rust.git   # or omit --branch for main
+cd FEBio-Rust
+(cd rust/febio_core && cargo build --release --bin febio-rs)             # rust/febio_core/target/release/febio-rs
+python3 -m pip install numpy && (cd python && python3 -m febio_rs build-core)   # optional: Python core
+export PYTHONPATH=$PWD/python
+```
+
+Check the build: `cd rust/febio_core && cargo test --release` (unit tests and small models) and `python3 -m unittest discover -s python/tests`. The C++ FEBio reference (`febio4`) is optional; see [FEBio (C++ reference)](#febio-c-reference) below and [BUILD.md](BUILD.md).
+
 ## Quick start
 
 ### Rust FE core (default engine)
