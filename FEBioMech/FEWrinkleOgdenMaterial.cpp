@@ -29,6 +29,7 @@ SOFTWARE.*/
 #include "stdafx.h"
 #include "FEWrinkleOgdenMaterial.h"
 #include "FECore/mat2d.h"
+#include "FECore/dense_la.h"
 
 //-----------------------------------------------------------------------------
 // define the material parameters
@@ -243,98 +244,17 @@ B[0]=1;B[1]=0;B[2]=0;B[3]=1;
 }
 }
 
-#define ROTATE(a, i, j, k, l) g=a[i][j]; h=a[k][l];a[i][j]=g-s*(h+g*tau); a[k][l] = h + s*(g - h*tau);
+// eigenvalues l and eigenvectors r (columns, stored [r00 r10 r01 r11]) of the symmetric
+// 2x2 matrix m (row-major), by Jacobi rotation (FECore/dense_la.h)
 void eigen2d(double l[2], double r[4], double m[4])
 {
-	const int NMAX = 50;
-	double sm, tresh, g, h, t, c, tau, s, th;
-	int i, j, k;
-
-	// copy the matrix components since we will be overwriting them
 	double a[2][2] = {
 			{m[0], m[1]},
-			{m[2], m[3]}
+			{m[1], m[3]}	// symmetric: the upper entry is used, as before
 	};
-
-	// the v matrix contains the eigen vectors
-	// intialize to identity
-	double v[2][2] = {
-		{ 1, 0 },
-		{ 0, 1 }
-	};
-
-	// initialize b and d to the diagonal of a
-	double b[2] = {a[0][0], a[1][1]};
-	double d[2] = {a[0][0], a[1][1]};
-	double z[2] = {0};
-
-	const double eps = 0;//1.0e-15;
-
-	// loop
-	int n, nrot = 0;
-	for (n=0; n<NMAX; ++n)
-	{
-		// sum off-diagonal elements
-		sm = fabs(a[0][1]);
-		if (sm <= eps) break;
-
-		// set the treshold
-		if (n < 2) tresh = 0.2*sm/9.0; else tresh = 0.0;
-
-		// loop over off-diagonal elements
-		for (i=0; i<1; ++i)
-		{
-			for (j=i+1; j<2; ++j)
-			{
-				g = 100.0*fabs(a[i][j]);
-
-				// after four sweeps, skip the rotation if the off-diagonal element is small
-				if ((n > 3) && ((fabs(d[i])+g) == fabs(d[i]))
-							&& ((fabs(d[j])+g) == fabs(d[j])))
-				{
-					a[i][j] = 0.0;
-				}
-				else if (fabs(a[i][j]) > tresh)
-				{
-					h = d[j] - d[i];
-					if ((fabs(h)+g) == fabs(h))
-						t = a[i][j]/h;
-					else
-					{
-						th = 0.5*h/a[i][j];
-						t = 1.0/(fabs(th) + sqrt(1+th*th));
-						if (th < 0.0) t = -t;
-					}
-
-					c = 1.0/sqrt(1.0 + t*t);
-					s = t*c;
-					tau = s/(1.0+c);
-					h = t*a[i][j];
-					z[i] -= h;
-					z[j] += h;
-					d[i] -= h;
-					d[j] += h;
-					a[i][j] = 0;
-
-					for (k=  0; k<=i-1; ++k) { ROTATE(a, k, i, k, j) }
-					for (k=i+1; k<=j-1; ++k) { ROTATE(a, i, k, k, j) }
-					for (k=j+1; k<   2; ++k) { ROTATE(a, i, k, j, k) }
-					for (k=  0; k<   2; ++k) { ROTATE(v, k, i, k, j) }
-					++nrot;
-				}
-			}
-		}
-
-		for (i=0; i<2; ++i) 
-		{
-			b[i] += z[i];
-			d[i] = b[i];
-			z[i] = 0.0;
-		}
-	}
-
-	// we sure we converged
-	assert(n < NMAX);
+	double v[2][2], d[2];
+	dense_la::sym_eigen(2, [&a](int i, int j) -> double& { return a[i][j]; }, d,
+		[&v](int i, int j) -> double& { return v[i][j]; });
 
 	// copy eigenvalues
 	l[0] = d[0];

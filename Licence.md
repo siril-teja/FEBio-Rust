@@ -13,8 +13,8 @@ The Rust crate table at the end is generated. `python3 ci/licenses.py` regenerat
 |---|---|---|---|
 | This repository (C++ host, Rust engine, Python package, scripts) | MIT ([LICENSE](LICENSE)) | yes | ok |
 | Rust crates compiled into `febio-rs` and the Python module | MIT / Apache-2.0 / BSD / Zlib / Unicode-3.0 (table below) | yes | ok, checked in CI |
-| Finley lumbar models (`models/finley2018`) | CC BY-NC 3.0 | **no** | **flagged** |
-| Numerical Recipes routines in the C++ host (`FECore`) | Numerical Recipes licence | **no** | **flagged** |
+| Finley lumbar models (`models/finley2018`) | CC BY-NC 3.0 | **no** | kept for non-commercial benchmarking only; never in releases |
+| Numerical Recipes routines formerly in the C++ host (`FECore`) | — | — | removed in 3.5.2 (clean-room replacements) |
 | pardiso-project solver (optional C++ build, off by default) | proprietary, paid licence for commercial use | **no, unless licensed** | **flagged** (not used) |
 | Intel MKL (C++ reference build in CI only, not shipped) | Intel Simplified Software License | yes | ok |
 
@@ -22,16 +22,21 @@ The Rust crate table at the end is generated. `python3 ci/licenses.py` regenerat
 
 | item | where it is used | licence terms | replacement | status |
 |---|---|---|---|---|
-| Finley et al. 2018 lumbar spine models (`models/finley2018`, 176 MB, from SimTK `febiolumbar`) | validation models in tests and CI: `rust/febio_core/tests/read.rs`, `rust/bench/finley/*`, `rust-solver-ci.yml`; benchmarks | CC BY-NC 3.0: attribution required, non-commercial use only; the licence covers redistribution as well as use | No equivalent openly licensed set of spine models is known. Options: (a) stop redistributing them and download them from SimTK at test time, by checksum, for non-commercial validation only; CI and the tests would use our own MIT spine models (e.g. a generated L4–L5 FSU); (b) keep them, labelled non-commercial and excluded from any commercial distribution. The engine and the generated models stay MIT in both cases. | open: needs a decision |
-| Numerical Recipes code in the C++ host, which upstream FEBio also ships: `FECore/colsol.cpp` (`ludcmp`, `lubksb`, used by `FECore/matrix.cpp` for small dense solves and inverses), `FECore/gamma.cpp` (`gser`, `gcf`: incomplete gamma, used by `FECore/besselIK.cpp`), `FECore/tools.cpp` (`powell`, `linmin`, `brent`, `mnbrak`: unused) | C++ reference host only; the Rust engine has no Numerical Recipes code | The Numerical Recipes licence does not allow redistributing the code, in source or binary form, without a licence from its publisher | Clean-room rewrites from the textbook algorithms: LU with partial pivoting (Golub & Van Loan) for `ludcmp`/`lubksb`; the series and continued-fraction incomplete gamma, e.g. from Cephes (BSD-style) or written new; delete the unused `powell`/`brent` | open: needs a decision |
+| Finley et al. 2018 lumbar spine models (`models/finley2018`, 176 MB, from SimTK `febiolumbar`) | validation models in tests and CI: `rust/febio_core/tests/read.rs`, `rust/bench/finley/*`, `rust-solver-ci.yml`; benchmarks | CC BY-NC 3.0: attribution required, non-commercial use only; the licence covers redistribution as well as use | No equivalent openly licensed set of spine models is known. Options: (a) stop redistributing them and download them from SimTK at test time, by checksum, for non-commercial validation only; CI and the tests would use our own MIT spine models (e.g. a generated L4–L5 FSU); (b) keep them, labelled non-commercial and excluded from any commercial distribution. The engine and the generated models stay MIT in both cases. | (b): kept for benchmarking and validation only; release archives never contain them |
 | pardiso-project (Panua) solver: `USE_PDL` in `FindDependencies.cmake` | optional C++ build, off by default; no CI job or release uses it | free for academic use only; commercial use needs a paid licence from Panua | MKL PARDISO (the CI reference) or the Rust solver (the default) | not built; keep off |
+
+## Resolved
+
+| item | was | now |
+|---|---|---|
+| Numerical Recipes code in the C++ host, which upstream FEBio also ships. Its licence does not allow redistribution without a licence from the publisher. Found by name and by its idioms (`ROTATE`/`tresh` Jacobi, `TINY` LU, `pythag` SVD, `ITMAX`/`FPMIN` gamma) | `FECore/colsol.cpp` and `FECore/LUSolver.cpp`: `ludcmp`/`lubksb` LU; `FECore/svd.cpp`: `svdcmp`/`svbksb`/`pythag` SVD; `FECore/mat3d.cpp` (`mat3ds::eigen`, `mat3fs::eigen`), `FECore/matrix.cpp` (`matrix::eigen_vectors`) and `FEBioMech/FEWrinkleOgdenMaterial.cpp` (`eigen2d`): `jacobi`; `FECore/gamma.cpp`: `gammln`, `gser`, `gcf`; `FECore/besselIK.cpp`: `bessi0/i1/k0/k1`; `FECore/tools.cpp`: `powell`, `linmin`, `brent`, `mnbrak`, `golden`, `zbrent`, `zbrac` (unused) | 3.5.2: new `FECore/dense_la.h` (LU with partial pivoting, cyclic Jacobi eigen-solver, one-sided Jacobi SVD, written from Golub & Van Loan); incomplete gamma from DLMF 8.7.1 and 8.9.2 (series and Lentz continued fraction), `std::lgamma`/`std::tgamma`; Bessel functions from the public-domain Abramowitz & Stegun 9.8.1–9.8.8 polynomials; the unused optimizers deleted. Against mpmath: incomplete gamma error 1e-7 → 2e-14, Bessel values unchanged (≤ 1 ulp) |
 
 ## Components
 
 | component | version (pinned) | licence | permits commercial use | how it is used | shipped in releases |
 |---|---|---|---|---|---|
 | FEBio-Rust (this repository) | `VERSION` | MIT | yes | everything | yes |
-| Upstream FEBio C++ sources (`FECore`, `FEBioMech`, …), University of Utah and Columbia University | fork base | MIT; the source headers refer to a `Copyright-FEBio.txt` that is not in the repository, and [LICENSE](LICENSE) holds the same notice | yes, except the Numerical Recipes routines above | C++ reference host (`febio4`) | no |
+| Upstream FEBio C++ sources (`FECore`, `FEBioMech`, …), University of Utah and Columbia University | fork base | MIT; the source headers refer to a `Copyright-FEBio.txt` that is not in the repository, and [LICENSE](LICENSE) holds the same notice | yes (the Numerical Recipes routines upstream ships were replaced, see below) | C++ reference host (`febio4`) | no |
 | METIS 5 and GKlib, vendored by the `metis-sys` crate | metis-sys =0.3.2 | Apache-2.0 | yes | fill-reducing ordering in the Rust solver | yes (compiled in) |
 | Rust toolchain (rustc, cargo, std) | 1.97.0 (`rust-toolchain.toml`) | MIT OR Apache-2.0 | yes | compiler; `std` is linked into the binaries | std only |
 | NumPy | 2.5.3 in CI | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | yes | runtime dependency of the Python package | no (installed by the user) |

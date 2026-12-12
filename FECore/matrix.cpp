@@ -28,6 +28,7 @@ SOFTWARE.*/
 
 #include "stdafx.h"
 #include "matrix.h"
+#include "dense_la.h"
 #include <assert.h>
 #include <math.h>
 #include <memory>
@@ -38,14 +39,8 @@ using namespace std;
 //////////////////////////////////////////////////////////////////////
 
 //-----------------------------------------------------------------------------
-// These functions are defined in colsol.cpp
-void lubksb(double**a, int n, int *indx, double b[]);
-void ludcmp(double**a, int n, int* indx);
-
-//-----------------------------------------------------------------------------
-// These functions are defined in svd.cpp
-void svbksb(matrix& u, vector<double>& w, matrix& v, vector<double>& b, vector<double>& x);
-void svdcmp(matrix& a, vector<double>& w, matrix& v);
+// accessor of a matrix for the dense_la kernels
+static inline auto entries(matrix& a) { return [&a](int i, int j) -> double& { return a[i][j]; }; }
 
 //-----------------------------------------------------------------------------
 vector<double> operator / (vector<double>& b, matrix& m)
@@ -56,8 +51,8 @@ vector<double> operator / (vector<double>& b, matrix& m)
 	vector<int> indx(n);
 	matrix a(m);
 
-	ludcmp(a, n, &indx[0]);
-	lubksb(a, n, &indx[0], &x[0]);
+	dense_la::lu_factor(n, entries(a), &indx[0]);
+	dense_la::lu_solve(n, entries(a), &indx[0], &x[0]);
 
 	return x;
 }
@@ -245,7 +240,7 @@ void matrix::lufactor(vector<int>& indx)
 	// do a LU decomposition
 	int n = m_nr;
 	indx.resize(n);
-	ludcmp(*(this), n, &indx[0]);
+	dense_la::lu_factor(n, entries(*this), &indx[0]);
 }
 
 //-----------------------------------------------------------------------------
@@ -255,7 +250,7 @@ void matrix::lusolve(vector<double>& b, vector<int>& indx)
 {
 	// make sure this is a square matrix
 	assert(m_nr == m_nc);
-	lubksb(*(this), m_nr, &indx[0], &b[0]);
+	dense_la::lu_solve(m_nr, entries(*this), &indx[0], &b[0]);
 }
 
 //-----------------------------------------------------------------------------
@@ -271,7 +266,7 @@ matrix matrix::inverse()
 	// do a LU decomposition
 	int n = m_nr;
 	vector<int> indx(n);
-	ludcmp(a, n, &indx[0]);
+	dense_la::lu_factor(n, entries(a), &indx[0]);
 
 	// allocate the inverse matrix
 	matrix ai(n, n);
@@ -281,7 +276,7 @@ matrix matrix::inverse()
 	for (int j=0; j<n; ++j)
 	{
 		b[j] = 1;
-		lubksb(a, n, &indx[0], &b[0]);
+		dense_la::lu_solve(n, entries(a), &indx[0], &b[0]);
 
 		for (int i=0; i<n; ++i)
 		{
@@ -298,11 +293,11 @@ matrix matrix::inverse()
 matrix matrix::svd_inverse()
 {
 	matrix U(*this);
-	matrix V(m_nr, m_nc);
+	matrix V(m_nc, m_nc);
 	vector<double> w(m_nc);
 
-	// calculate the decomposition
-	svdcmp(U, w, V);
+	// calculate the decomposition A = U diag(w) V^T (zero singular values are skipped below)
+	dense_la::svd(m_nr, m_nc, entries(U), &w[0], entries(V));
 
 	matrix Ai(m_nc, m_nr); // inverse
 	for (int i=0; i<m_nc; ++i)
@@ -554,102 +549,17 @@ bool matrix::lsq_solve(vector<double>& x, vector<double>& b)
 	return true;
 }
 
-#define ROTATE(a, i, j, k, l) g=a[i][j]; h=a[k][l];a[i][j]=g-s*(h+g*tau); a[k][l] = h + s*(g - h*tau);
-
 //-----------------------------------------------------------------------------
+// Eigenvalues (appended to eigen_values) and eigenvectors (columns of Eigen) of this
+// symmetric matrix, by cyclic Jacobi rotations. This matrix is overwritten.
 bool matrix::eigen_vectors(matrix& Eigen, vector<double>& eigen_values)
 {
-	matrix& A = *this;
-	int N = m_nc;
-	int R = m_nr;
-	const int NMAX = 50;
-	double sm, tresh, g, h, t, c, tau, s, th;
-	const double eps = 0;//1.0e-15;
-	int k;
-
-	//initialize Eigen to identity
-	for (int i = 0; i < R; i++)
-	{
-		for (int j = 0; j < N; j++) Eigen[i][j] = 0;
-		Eigen[i][i] = 1;
-	}
-	vector<double> b;
-	b.reserve(R);
-	vector<double> z;
-	z.reserve(R);
-
-	// initialize b and eigen_values to the diagonal of A
-	for (int i = 0; i < R; i++)
-	{
-		b.push_back(A[i][i]);
-		eigen_values.push_back(A[i][i]);
-		z.push_back(0);
-	}
-	// loop
-	int n, nrot = 0;
-	for (n = 0; n < NMAX; ++n)
-	{
-		// sum off-diagonal elements
-		sm = 0;
-		for (int i = 0; i < N - 1; i++) {
-			for (int j = i + 1; j < N; j++)
-				sm += fabs(A[i][j]);
-		}
-		if (sm <= eps) {
-			break;
-		}
-		// set the treshold
-		if (n < 3) tresh = 0.2 * sm / (R * R); else tresh = 0.0;
-
-		// loop over off-diagonal elements
-		for (int i = 0; i < N - 1; i++) {
-			for (int j = i + 1; j < N; j++) {
-
-				g = 100.0 * fabs(A[i][j]);
-				// after four sweeps, skip the rotation if the off-diagonal element is small
-				if ((n > 3) && ((fabs(eigen_values[i]) + g) == fabs(eigen_values[i])) && ((fabs(eigen_values[j]) + g) == fabs(eigen_values[j])))
-				{
-					A[i][j] = 0.0;
-				}
-				else if (fabs(A[i][j]) > tresh) {
-					h = eigen_values[j] - eigen_values[i];
-					if ((fabs(h) + g) == fabs(h))
-						t = A[i][j] / h;
-					else
-					{
-						th = 0.5 * h / A[i][j];
-						t = 1.0 / (fabs(th) + sqrt(1 + th * th));
-						if (th < 0.0) t = -t;
-					}
-					c = 1.0 / sqrt(1.0 + t * t);
-					s = t * c;
-					tau = s / (1.0 + c);
-					h = t * A[i][j];
-					z[i] -= h;
-					z[j] += h;
-					eigen_values[i] -= h;
-					eigen_values[j] += h;
-					A[i][j] = 0;
-					for (k = 0; k <= i - 1; ++k) { ROTATE(A, k, i, k, j) }
-					for (k = i + 1; k <= j - 1; ++k) { ROTATE(A, i, k, k, j) }
-					for (k = j + 1; k < N; ++k) { ROTATE(A, i, k, j, k) }
-					for (k = 0; k < N; ++k) { ROTATE(Eigen, k, i, k, j) }
-					++nrot;
-				}
-			}
-		}//end of for loop
-
-		//Update eigen_values with the sum. Reinitialize z.
-		for (int i = 0; i < R; ++i)
-		{
-			b[i] += z[i];
-			eigen_values[i] = b[i];
-			z[i] = 0.0;
-		}
-	}
-
-	// we sure we converged
-	assert(n < NMAX);
+	const int N = m_nc;
+	assert(m_nr == m_nc);
+	vector<double> d(N);
+	bool ok = dense_la::sym_eigen(N, entries(*this), d.data(), entries(Eigen));
+	assert(ok);
+	for (int i = 0; i < N; ++i) eigen_values.push_back(d[i]);
 	return true;
 }
 
