@@ -12,5 +12,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 febio_core = { path = "../febio_core" }
-pyo3 = { version = "0.30", features = ["extension-module"] }
-numpy = "0.30"
+pyo3 = { version = "=0.30.1", features = ["extension-module"] }
+numpy = "=0.30.0"

@@ -99,8 +99,8 @@ fi
 if [ "$installed" = 0 ]; then
   need cargo "install Rust from https://rustup.rs"
   fetch_source
-  say "building febio-rs (cargo build --release)"
-  (cd "$src/rust/febio_core" && cargo build --release --bin febio-rs)
+  say "building febio-rs (cargo build --release --locked)"
+  (cd "$src/rust/febio_core" && cargo build --release --locked --bin febio-rs)
   install -m 755 "$src/rust/febio_core/target/release/febio-rs" "$prefix/bin/febio-rs"
 fi
 

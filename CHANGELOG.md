@@ -12,6 +12,19 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.5.1] - 2026-12-12
+
+### Added
+- **Licence.md**: the licence, commercial-use status and use of every dependency: the repository (MIT), all Rust crates (generated table), the C++ host's libraries, Intel MKL, NumPy, GitHub Actions, the toolchain and the bundled models. It flags three items that do not allow commercial use, with replacements: the Finley models (CC BY-NC 3.0), the Numerical Recipes routines in the C++ host, and the optional pardiso-project solver.
+- `ci/licenses.py`: regenerates the crate table. With `--check`, run in CI, it fails on a stale table, an unpinned direct dependency or a licence outside the commercial-use allow list. With `--notices`, it writes `THIRD_PARTY_LICENSES.txt`, which release archives now include together with `Licence.md`.
+
+### Changed
+- **All dependencies are pinned to exact versions**, for traceable builds:
+  - Rust direct dependencies use `=x.y.z`, and cargo builds use `--locked` in CI, the installer, CMake and `febio_rs.core.build`;
+  - the Rust toolchain is fixed at 1.97.0 in `rust-toolchain.toml`;
+  - GitHub Actions are pinned to commit SHAs;
+  - NumPy in CI is 2.5.3, and the MKL package set in `ci/rust/setup-mkl.sh` is pinned (MKL 2024.2.2).
+
 ## [3.5.0] - 2026-12-12
 
 ### Added

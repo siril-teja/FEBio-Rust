@@ -178,4 +178,4 @@ Use upstream FEBio for those.
 
 FEBio is developed at the University of Utah and Columbia University ([febio.org](https://febio.org)). Please cite: Maas SA, Ellis BJ, Ateshian GA, Weiss JA. *FEBio: finite elements for biomechanics.* J Biomech Eng 134(1), 2012. [doi:10.1115/1.4005694](https://dx.doi.org/10.1115%2F1.4005694).
 
-MIT license ([LICENSE](LICENSE)). The Rust solver builds on [faer](https://codeberg.org/sarah-quinones/faer), [rayon](https://github.com/rayon-rs/rayon) and METIS.
+MIT license ([LICENSE](LICENSE)). Dependency licences, their commercial-use status and the version pins are tracked in [Licence.md](Licence.md). The Rust solver builds on [faer](https://codeberg.org/sarah-quinones/faer), [rayon](https://github.com/rayon-rs/rayon) and METIS.

@@ -32,9 +32,9 @@ jobs:
           - { os: macos-latest, target: aarch64-apple-darwin }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Toolchain
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        run: rustup toolchain install && rustc --version   # the version pinned in rust-toolchain.toml
       - name: Build
         working-directory: rust/febio_core
         run: cargo build --release --locked --bin febio-rs
@@ -44,7 +44,7 @@ jobs:
         run: |
           tar -xzf dist/febio-rs-*-${{ matrix.target }}.tar.gz -C "$RUNNER_TEMP"
           "$RUNNER_TEMP"/febio-rs-*/bin/febio-rs -version
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: febio-rs-${{ matrix.target }}
           path: dist/*
@@ -55,10 +55,10 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true
@@ -91,7 +91,7 @@ jobs:
         os: [ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Installer, latest release (prebuilt binary)
         run: |
           v=$(tr -d ' \n' < VERSION)

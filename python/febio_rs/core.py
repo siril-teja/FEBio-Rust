@@ -40,7 +40,7 @@ def build(release=True, quiet=False):
     Returns the path of the installed module. Needs cargo and the Python headers."""
     global _core
     crate = os.path.abspath(_CRATE)
-    args = ["cargo", "build", "--manifest-path", os.path.join(crate, "Cargo.toml")]
+    args = ["cargo", "build", "--locked", "--manifest-path", os.path.join(crate, "Cargo.toml")]
     if release:
         args.append("--release")
     if quiet:
