@@ -18,6 +18,7 @@ import sysconfig
 import time
 
 from . import log as _log
+from . import mem as _mem
 from .xplt import read_xplt
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -95,6 +96,8 @@ class CoreResult:
         #: heap bytes of the solver's large buffers by part (matrix pattern, element caches,
         #: linear solver matrix / symbolic / factor) at the end of the run
         self.memory = dict(out.get("memory", {}))
+        self.peak_rss_mb = self.rss_growth_mb = None
+        self.record_path = None
 
     @property
     def log(self):
@@ -125,8 +128,15 @@ class CoreResult:
                    reformations=sum(x["reformations"] for x in self.steps),
                    rhs_evaluations=sum(x["rhs_evaluations"] for x in self.steps),
                    time_total=self.elapsed, wall=self.wall)
-        out.update(steps=len(self.steps), retries=sum(x["retries"] for x in self.steps), engine="core")
+        out.update(steps=len(self.steps), retries=sum(x["retries"] for x in self.steps), engine="core",
+                   solver_mb=self.solver_mb, peak_rss_mb=self.peak_rss_mb,
+                   rss_growth_mb=self.rss_growth_mb)
         return out
+
+    @property
+    def solver_mb(self):
+        """Heap of the solver's large buffers at the end of the run (MB; see memory)."""
+        return sum(self.memory.values()) / _mem.MB
 
     def data(self):
         """Data records of the log file (febio_rs.log.data)."""
@@ -181,11 +191,17 @@ def solve(feb, threads=1, plot=True, log=True, workdir=None, check=False, plot_f
     pp = stem + ".xplt" if plot is True else (os.path.abspath(plot) if plot else None)
     lp = stem + ".log" if log is True else (os.path.abspath(log) if log else None)
     rp = stem + ".qoi.csv" if record is True else (os.path.abspath(record) if record else None)
+    rss0 = max(_mem.current_rss_mb() or 0.0, _mem.process_peak_mb() or 0.0)
     t0 = time.time()
     out = _module().solve(feb, threads=threads, plot=pp, plot_format=plot_format, log=lp,
                           record=rp)
     r = CoreResult(feb, out, time.time() - t0, pp, lp)
     r.record_path = rp
+    # the core runs in this process: its peak is the process's, and the growth of that
+    # peak during the run bounds the run's own need from below (0 if an earlier, larger
+    # run set the peak; concurrent runs share it)
+    r.peak_rss_mb = _mem.process_peak_mb()
+    r.rss_growth_mb = max(0.0, (r.peak_rss_mb or 0.0) - rss0) if r.peak_rss_mb else None
     r.plot_format = out.get("plot_format")
     if r.plot_format == "vtk":
         # <stem>.N.vtk per state; xplt_path names the series file

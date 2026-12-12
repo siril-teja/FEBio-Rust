@@ -12,6 +12,11 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.4.0] - 2026-12-12
+
+### Added
+- **Memory-aware sweeps** (ROADMAP 6.8): `summary()` reports `peak_rss_mb` (febio4: the child process's peak; core: this process's peak) and, for the core, `solver_mb` and `rss_growth_mb`. With `jobs=None`, `sweep` runs case 0 alone and then plans concurrent runs from free memory as well as cores (`mem_fraction=0.8`; `sweep.jobs_used`). Finley 59F L4–L5: per-run estimate 450 MB vs 454 MB measured standalone.
+
 ## [3.3.1] - 2026-12-12
 
 ### Changed
