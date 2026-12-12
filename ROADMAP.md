@@ -118,7 +118,7 @@ QoIs identical in all four (ROM 4.0433°, IDP −0.7536, facet force 0). Wall ti
 | 6.1 | Inputs and reference logs as plain text in the repository (no binary archives; per-file SHA-256) | ✅ 3.0.1 |
 | 6.2 | Human-readable results: ASCII VTK output from the core (`-plot-format vtk`, Python `plot_format="vtk"`; FEBio's VTK layout, checked against the C++ writer) | ✅ |
 | 6.3 | Write only what is needed: `<plot_stride>` / `<output_stride>` honored by the core; `-plot-format none`; sweeps write no plot file by default (QoIs come from the solver in double precision) | ✅ |
-| 6.4 | Per-run QoI record as text (CSV/JSON: ROM, IDP, facet force per converged step, solver counts, version, input SHA-256) so batch results are traceable without plot files, for both engines | ⬜ |
+| 6.4 | Per-run QoI record as text (CSV/JSON: ROM, IDP, facet force per converged step, solver counts, version, input SHA-256) so batch results are traceable without plot files, for both engines | ✅ 3.3.0: `<stem>.qoi.csv` from `febio-rs` (`-qoi`), `core.solve`/`run`/`sweep` (`record=`); febio4 runs via `febio_rs.write_qoi_record` (one row per plot state). 59F L45, 5 steps: core and febio4 records agree in iterations and reformations, ROM to 4e-13, IDP to 5e-10 (float32 plot) |
 | 6.5 | Contact surface variables (pressure, gap, traction, force) in the VTK output (separate surface files) | ⬜ |
 | 6.6 | Smaller text plots: symmetric stress as 6 components, mesh written once per series, optional gzip (`.vtk.gz`, still text after `zcat`); target ≤ 2× `.xplt` | ⬜ |
 | 6.7 | Peak memory breakdown (factor fill, matrix, element/material caches, contact) on 59F L4–L5 and L1–L5, then cut the largest term; target −30% RSS at equal results | ⬜ |

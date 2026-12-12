@@ -2321,7 +2321,7 @@ impl<'a> StaticSolver<'a> {
     /// pressure -tr(sigma)/3 of the elements of every material whose name contains
     /// "nucleus" (element stress = mean over its integration points), and the magnitude
     /// of the total contact force on every contact surface.
-    pub fn qoi(&mut self) -> Qoi {
+    pub fn qoi(&self) -> Qoi {
         let mut q = Qoi::default();
         for b in &self.rigid.bodies {
             let v = (b.q.x * b.q.x + b.q.y * b.q.y + b.q.z * b.q.z).sqrt();
@@ -2379,7 +2379,15 @@ impl<'a> StaticSolver<'a> {
                 None => q.idp.push((name, sum, n)),
             }
         }
-        q.facet_force.extend(self.surface_forces.iter().cloned());
+        if self.surface_forces.is_empty() {
+            // before the first residual evaluation (t = 0): no contact force yet
+            for c in &self.sliding {
+                q.facet_force.push((c.primary.name.clone(), [0.0; 3]));
+                q.facet_force.push((c.secondary.name.clone(), [0.0; 3]));
+            }
+        } else {
+            q.facet_force.extend(self.surface_forces.iter().cloned());
+        }
         for c in &self.node_facet {
             let f = c.surface_forces(&self.m.nodes, &x);
             q.facet_force.push((c.primary.name.clone(), f[0]));

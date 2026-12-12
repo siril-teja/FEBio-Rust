@@ -155,6 +155,27 @@ class TestCore(unittest.TestCase):
             self.assertEqual(glob.glob(os.path.join(d, "s", "case_0", "*.xplt")), [])
             self.assertTrue(os.path.exists(rs[0].log_path))
 
+    def test_qoi_record(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as d:
+            feb = make_model(d)
+            rows = {}
+            for t in (1, 3):
+                r = core.solve(feb, threads=t, workdir=os.path.join(d, f"t{t}"), plot=False, check=True)
+                with open(r.record_path) as f:
+                    text = f.read()
+                with open(r.feb, "rb") as f:
+                    self.assertIn(f"# input_sha256: {hashlib.sha256(f.read()).hexdigest()}\n", text)
+                self.assertIn("# status: normal", text)
+                rows[t] = [l for l in text.splitlines() if not l.startswith("#")]
+            # header, step 0, one row per converged step; independent of the thread count
+            self.assertEqual(rows[1], rows[3])
+            self.assertTrue(rows[1][0].startswith("step,time,iterations,reformations,retries"))
+            self.assertEqual(len(rows[1]), 2 + len(r.steps))
+            n = core.solve(feb, workdir=os.path.join(d, "n"), plot=False, record=False, check=True)
+            self.assertIsNone(n.record_path)
+            self.assertFalse(os.path.exists(os.path.splitext(n.feb)[0] + ".qoi.csv"))
+
     def test_auto_engine_uses_the_core(self):
         with tempfile.TemporaryDirectory() as d:
             feb = make_model(d)

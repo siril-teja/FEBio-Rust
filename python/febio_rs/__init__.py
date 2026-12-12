@@ -17,11 +17,11 @@ python/README.md.
 """
 from .feb import get_value, set_values
 from .log import data, summary
-from .qoi import compare, qoi
+from .qoi import compare, qoi, write_record as write_qoi_record
 from .run import Result, find_febio, run
 from .sweep import grid, sweep
 from .xplt import read_xplt
 
-__all__ = ["run", "Result", "find_febio", "summary", "data", "read_xplt", "qoi", "compare",
+__all__ = ["run", "Result", "find_febio", "summary", "data", "read_xplt", "qoi", "compare", "write_qoi_record",
            "set_values", "get_value", "grid", "sweep"]
-__version__ = "0.4.0"
+__version__ = "0.5.0"

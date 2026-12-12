@@ -73,6 +73,7 @@ rs = fr.sweep("model.feb", cases, "runs", threads=2, jobs=4, engine="core")
   - `plot=False` / `log=False` skip the files; a path writes them there.
   - `plot_format="xplt"` (binary, FEBio Studio) or `"vtk"` (ASCII, ParaView; `plot()` reads only `.xplt`); default: the model's `<plotfile type>`. `<plot_stride>` and `<output_stride>` thin the plot and log states.
   - `fr.run(..., plot=False, plot_format=...)` and `fr.sweep(..., plot=False)` pass these to the core; `febio4` always writes the model's plot file (its `qoi()` reads it).
+  - `record=True` (default in `core.solve`, `fr.run`, `fr.sweep`) writes `<stem>.qoi.csv`: ROM, IDP and facet force per converged step plus metadata (release, input SHA-256, equations, threads, status, wall time); `r.record_path` names it, `record=False` turns it off. With `febio4` the same file is built from the log and plot file (one row per plot state; `fr.write_qoi_record(feb, xplt, log_text, path)`).
   - `run --engine core` on the command line.
 - **Coverage:** the Rust core's feature set (ROADMAP Phase 4). Models outside it raise `ValueError` with the reason; use `febio_rs.run` for those.
 

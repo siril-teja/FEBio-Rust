@@ -6,6 +6,7 @@ import time
 
 from . import log as _log
 from . import qoi as _qoi
+from .qoi import write_record as _write_record
 from .xplt import read_xplt
 
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -72,7 +73,8 @@ class Result:
 
 
 def run(feb, febio=None, solver=None, threads=None, deterministic=True, config=None,
-        workdir=None, timeout=None, check=False, engine="auto", plot=True, plot_format=None):
+        workdir=None, timeout=None, check=False, engine="auto", plot=True, plot_format=None,
+        record=True):
     """Run a .feb file with the Rust core (default where it applies) or febio4.
 
     engine        "auto" (default): the in-process Rust core (febio_rs.core) when it is built,
@@ -91,6 +93,8 @@ def run(feb, febio=None, solver=None, threads=None, deterministic=True, config=N
     plot          Rust core only: False writes no plot file (qoi(), summary() and data()
                   do not need it). febio4 always writes the model's plot file.
     plot_format   Rust core only: "xplt" or "vtk" (ASCII); None: the model's <plotfile type>.
+    record        True (default): write the per-step QoI record <stem>.qoi.csv (both
+                  engines; febio4: one row per plot state); a path: write there; False: none.
     Returns a febio_rs.Result (febio4) or a febio_rs.core.CoreResult (same methods).
     """
     if engine not in ("auto", "core", "febio"):
@@ -102,11 +106,19 @@ def run(feb, febio=None, solver=None, threads=None, deterministic=True, config=N
         if engine == "core" or core.available():
             try:
                 return core.solve(feb, threads=threads or 1, workdir=workdir, check=check,
-                                  plot=plot, plot_format=plot_format)
+                                  plot=plot, plot_format=plot_format, record=record)
             except ValueError:
                 if engine == "core":
                     raise
-    return _run_febio(feb, febio, solver, threads, deterministic, config, workdir, timeout, check)
+    r = _run_febio(feb, febio, solver, threads, deterministic, config, workdir, timeout, check)
+    r.record_path = None
+    if record and os.path.exists(r.xplt_path):
+        r.record_path = (os.path.splitext(r.feb)[0] + ".qoi.csv" if record is True
+                         else os.path.abspath(record))
+        meta = [("solver", solver or "model"), ("threads", threads or "inherited"),
+                ("wall_s", f"{r.wall:.3f}")]
+        _write_record(r.feb, r.xplt_path, r.log, r.record_path, meta)
+    return r
 
 
 def _run_febio(feb, febio, solver, threads, deterministic, config, workdir, timeout, check):

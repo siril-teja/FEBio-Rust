@@ -150,7 +150,8 @@ class CoreResult:
                 f"total={s['time_total']:.3f} s)")
 
 
-def solve(feb, threads=1, plot=True, log=True, workdir=None, check=False, plot_format=None):
+def solve(feb, threads=1, plot=True, log=True, workdir=None, check=False, plot_format=None,
+          record=True):
     """Solve a .feb file with the Rust core in this process.
 
     threads   worker threads (the result does not depend on it)
@@ -158,6 +159,9 @@ def solve(feb, threads=1, plot=True, log=True, workdir=None, check=False, plot_f
               a path: write there; False: no file. qoi(), u and steps do not need either.
     plot_format  "xplt" (binary, FEBio Studio) or "vtk" (ASCII, one file per state plus
               <stem>.vtk.series, ParaView); None: the model's <plotfile type>
+    record    True: write the per-step QoI record <stem>.qoi.csv (ROM, IDP, facet force per
+              converged step, with the input's SHA-256 and the run's metadata); a path:
+              write there; False: none
     workdir   copy the model there first
     check     raise RuntimeError unless the run converges to the end
     """
@@ -173,9 +177,12 @@ def solve(feb, threads=1, plot=True, log=True, workdir=None, check=False, plot_f
         raise ValueError(f"plot_format must be 'xplt' or 'vtk', not {plot_format!r}")
     pp = stem + ".xplt" if plot is True else (os.path.abspath(plot) if plot else None)
     lp = stem + ".log" if log is True else (os.path.abspath(log) if log else None)
+    rp = stem + ".qoi.csv" if record is True else (os.path.abspath(record) if record else None)
     t0 = time.time()
-    out = _module().solve(feb, threads=threads, plot=pp, plot_format=plot_format, log=lp)
+    out = _module().solve(feb, threads=threads, plot=pp, plot_format=plot_format, log=lp,
+                          record=rp)
     r = CoreResult(feb, out, time.time() - t0, pp, lp)
+    r.record_path = rp
     r.plot_format = out.get("plot_format")
     if r.plot_format == "vtk":
         # <stem>.N.vtk per state; xplt_path names the series file

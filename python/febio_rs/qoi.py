@@ -13,6 +13,7 @@ The plot file must contain "stress" (for IDP) and "contact force" (for facet for
 Values come from the .xplt (float32), so equal runs give exactly equal QoIs.
 """
 import math
+import sys
 import os
 import re
 
@@ -54,8 +55,14 @@ def qoi(feb_path, xplt_path, log_text=None):
     if not os.path.exists(xplt_path):
         return res
     p = read_xplt(xplt_path)
-    last = p.last
-    stress = last.get("stress", {})
+    res.update(_plot_qoi(p, names, p.last))
+    return res
+
+
+def _plot_qoi(p, names, state):
+    """IDP and facet forces of one plot state."""
+    idp, ff = {}, {}
+    stress = state.get("stress", {})
     for k, dom in enumerate(p.domains, start=1):
         name = names.get(dom["part"], dom["name"])
         if "nucleus" not in name.lower() or k not in stress:
@@ -65,16 +72,81 @@ def qoi(feb_path, xplt_path, log_text=None):
         if n:
             pm = sum(-(s[6 * e] + s[6 * e + 1] + s[6 * e + 2]) / 3.0 for e in range(n)) / n
             # several domains can share a material: average by element count
-            acc = res["idp"].setdefault(name, [0.0, 0])
+            acc = idp.setdefault(name, [0.0, 0])
             acc[0] += pm * n
             acc[1] += n
-    res["idp"] = {k: v[0] / v[1] for k, v in res["idp"].items()}
-    cf = last.get("contact force", {})
+    cf = state.get("contact force", {})
     for surf in p.surfaces:
         v = cf.get(surf["id"])
         if v and len(v) >= 3:
-            res["facet_force"][surf["name"]] = math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2)
-    return res
+            ff[surf["name"]] = math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2)
+    return dict(idp={k: v[0] / v[1] for k, v in idp.items()}, facet_force=ff)
+
+
+def _log_steps(log):
+    """Per converged step of a febio4 log: (step, time, iterations, reformations, retries),
+    and the rigid-body rotations (deg) logged at each time."""
+    steps, it, rf, rt = [], 0, 0, 0
+    for line in log.splitlines():
+        if line.strip().startswith("number of iterations"):
+            it = int(line.split(":")[1])
+        elif line.strip().startswith("stiffness matrix reformations"):
+            rf = int(line.split("=")[1])
+        elif "Retrying time step" in line:
+            rt += 1
+        elif line.startswith("------- converged at time :"):
+            steps.append((len(steps) + 1, float(line.split(":")[1]), it, rf, rt))
+            rt = 0
+    rot = {}
+    for t, block in re.findall(r"Time = (\S+)\nData = qx;qy;qz;qw\n(.*?)\n\n", log, re.S):
+        d = {}
+        for line in block.strip().splitlines():
+            v = line.split()
+            q = [float(x) for x in v[1:5]]
+            d[v[0]] = 2.0 * math.degrees(math.atan2(math.sqrt(q[0] ** 2 + q[1] ** 2 + q[2] ** 2), q[3]))
+        rot[float(t)] = d
+    return steps, rot
+
+
+def write_record(feb_path, xplt_path, log_text, path, meta=()):
+    """The per-step QoI record (same CSV as the Rust core's <stem>.qoi.csv) of a febio4
+    run, one row per plot state: ROM from the log (rigid_body_data qx;qy;qz;qw), IDP and
+    facet forces from the plot file (float32). meta: extra (key, value) header lines."""
+    import hashlib
+    names = material_names(open(feb_path, encoding="latin-1").read())
+    sha = hashlib.sha256(open(feb_path, "rb").read()).hexdigest()
+    steps, rot = _log_steps(log_text or "")
+    p = read_xplt(xplt_path, last_only=False)
+    ids = sorted({k for d in rot.values() for k in d}, key=lambda x: (len(x), x))
+    with open(path, "w") as f:
+        f.write("# FEBio-Rust QoI record\n# engine: febio4\n"
+                f"# input: {feb_path}\n# input_sha256: {sha}\n")
+        for k, v in meta:
+            f.write(f"# {k}: {v}\n")
+        header = None
+        for i, (t, state) in enumerate(p.states):
+            q = _plot_qoi(p, names, state)
+            if header is None:
+                header = (["step", "time", "iterations", "reformations", "retries"]
+                          + [f"rom_deg:{k}" for k in ids]
+                          + [f"idp:{_csv(k)}" for k in q["idp"]]
+                          + [f"facet_force:{_csv(k)}" for k in q["facet_force"]])
+                f.write(",".join(header) + "\n")
+            # plot times are float32: match the logged step within that precision
+            st = (0, 0.0, 0, 0, 0)
+            if i:
+                st = next((x for x in steps if abs(x[1] - t) <= 1e-6 * max(1.0, abs(t))),
+                          (i, float(t), 0, 0, 0))
+            r = next((d for tl, d in rot.items() if abs(tl - st[1]) <= 1e-9 * max(1.0, abs(tl))), {})
+            row = [st[0], repr(st[1]), st[2], st[3], st[4]]
+            row += [repr(r.get(k, 0.0)) for k in ids]
+            row += [repr(v) for v in q["idp"].values()] + [repr(v) for v in q["facet_force"].values()]
+            f.write(",".join(str(x) for x in row) + "\n")
+        f.write(f"# status: {'normal' if 'N O R M A L' in (log_text or '') else 'error'}\n")
+
+
+def _csv(s):
+    return "".join("_" if (c in ',"' or c.isspace()) else c for c in s)
 
 
 def compare(a, b):

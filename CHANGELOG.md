@@ -12,6 +12,13 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.3.0] - 2026-12-12
+
+### Added
+- **Per-run QoI record** (ROADMAP 6.4): every run writes `<stem>.qoi.csv` with ROM (per rigid body, degrees), IDP (per nucleus material) and facet force (per contact surface) after each converged step, plus iterations, reformations and retries. `#` header lines give the release, engine, input path and SHA-256, equations and threads; closing lines give the status and wall time. Values are the shortest decimals that read back to the same doubles, and rows do not depend on the thread count.
+  - `febio-rs -qoi FILE|none` (default `<stem>.qoi.csv`).
+  - Python: `record=` in `core.solve`, `run` and `sweep` (default on), `r.record_path`; febio4 runs get the same file from the log and plot file (`febio_rs.write_qoi_record`). Python package 0.5.0.
+
 ## [3.2.0] - 2026-12-12
 
 ### Added

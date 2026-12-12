@@ -1,29 +1,29 @@
 //! febio-rs: run a .feb model with the Rust FE core, FEBio style (ROADMAP 5.4).
 //!
 //! usage: febio-rs -i FILE.feb [-o FILE.log] [-p FILE.xplt] [-plot-format xplt|vtk|none]
-//!                 [-threads N] [-silent] [-version]
+//!                 [-qoi FILE|none] [-threads N] [-silent] [-version]
 //!
 //! Writes FEBio's log file (step and iteration lines, `<logfile>` data records, iteration
 //! statistics, timings and the termination banner) and plot file, by default next to the
 //! model as FILE.log / FILE.xplt. The plot format follows the model's `<plotfile type>`
 //! unless `-plot-format` sets it: `vtk` writes ASCII FILE.N.vtk per state plus
-//! FILE.vtk.series, `none` writes no plot file (batch runs that need only the log). Exit status 0 on normal termination, 1 on an error
-//! termination, 2 on bad input. Results do not depend on the thread count.
-use febio_core::output::{Output, PlotFormat};
+//! FILE.vtk.series, `none` writes no plot file (batch runs that need only the log).
+//! `-qoi` sets the per-step QoI record (ROM, IDP, facet force; CSV), FILE.qoi.csv by
+//! default. Exit status 0 on normal termination, 1 on an error termination, 2 on bad
+//! input. Results do not depend on the thread count.
+use febio_core::output::{record_meta, Output, PlotFormat, VERSION};
 use febio_core::solver::StaticSolver;
 use std::path::{Path, PathBuf};
 use std::process::exit;
 
-/// FEBio-Rust release (the repository's VERSION file)
-const VERSION: &str = include_str!("../../../../VERSION");
-
 const USAGE: &str = "usage: febio-rs -i FILE.feb [-o FILE.log] [-p FILE.xplt] \
-                     [-plot-format xplt|vtk|none] [-threads N] [-silent] [-version]";
+                     [-plot-format xplt|vtk|none] [-qoi FILE|none] [-threads N] [-silent] [-version]";
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let (mut input, mut log, mut plot) = (None::<PathBuf>, None::<PathBuf>, None::<PathBuf>);
     let mut format: Option<Option<PlotFormat>> = None;
+    let mut qoi: Option<Option<PathBuf>> = None;
     let (mut threads, mut silent) = (
         std::thread::available_parallelism().map_or(1, |n| n.get()),
         false,
@@ -47,6 +47,12 @@ fn main() {
                         eprintln!("{e}\n{USAGE}");
                         exit(2)
                     })),
+                })
+            }
+            "-qoi" | "--qoi" => {
+                qoi = Some(match val(i) {
+                    "none" => None,
+                    f => Some(f.into()),
                 })
             }
             "-threads" | "--threads" => {
@@ -108,9 +114,30 @@ fn main() {
         Some(Path::new(&log)),
     )
     .unwrap_or_else(|e| fail(e));
+    let o = match qoi.unwrap_or_else(|| Some(input.with_extension("qoi.csv"))) {
+        Some(q) => o
+            .with_record(
+                &q,
+                &record_meta(
+                    &input.display().to_string(),
+                    &std::fs::read(&input).unwrap_or_default(),
+                    s.neq,
+                    threads.max(1),
+                ),
+            )
+            .unwrap_or_else(|e| fail(e)),
+        None => o,
+    };
     s.output = Some(Box::new(o));
     let t0 = std::time::Instant::now();
     let r = s.solve();
+    let wall = t0.elapsed().as_secs_f64();
+    if let Some(o) = s.output.as_mut() {
+        let status = if r.is_ok() { "normal" } else { "error" };
+        if let Err(e) = o.finish_record(status, wall) {
+            eprintln!("{e}");
+        }
+    }
     let it: usize = s.steps.iter().map(|x| x.iterations).sum();
     if !silent {
         println!(
@@ -118,7 +145,7 @@ fn main() {
             input.display(),
             s.neq,
             s.steps.len(),
-            t0.elapsed().as_secs_f64()
+            wall
         );
     }
     match r {
