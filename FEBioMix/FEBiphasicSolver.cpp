@@ -32,7 +32,6 @@ SOFTWARE.*/
 #include "FEBiphasicDomain.h"
 #include <FEBioMech/FESlidingElasticInterface.h>
 #include "FESlidingInterface2.h"
-#include "FESlidingInterface3.h"
 #include "FESlidingInterfaceBiphasic.h"
 #include "FESlidingInterfaceBiphasicMixed.h"
 #include <FEBioMech/FEElasticDomain.h>
@@ -848,8 +847,6 @@ void FEBiphasicSolver::UpdateModel()
 
 		FESlidingInterface2* psi2 = dynamic_cast<FESlidingInterface2*>(pci);
 		if (psi2) psi2->MarkFreeDraining();
-		FESlidingInterface3* psi3 = dynamic_cast<FESlidingInterface3*>(pci);
-		if (psi3) psi3->MarkAmbient();
         FESlidingInterfaceBiphasic* psib = dynamic_cast<FESlidingInterfaceBiphasic*>(pci);
         if (psib) psib->MarkFreeDraining();
 		FESlidingInterfaceBiphasicMixed* psbm = dynamic_cast<FESlidingInterfaceBiphasicMixed*>(pci);
@@ -867,8 +864,6 @@ void FEBiphasicSolver::UpdateModel()
 
 		FESlidingInterface2* psi2 = dynamic_cast<FESlidingInterface2*>(pci);
 		if (psi2) psi2->SetFreeDraining();
-		FESlidingInterface3* psi3 = dynamic_cast<FESlidingInterface3*>(pci);
-		if (psi3) psi3->SetAmbient();
         FESlidingInterfaceBiphasic* psib = dynamic_cast<FESlidingInterfaceBiphasic*>(pci);
         if (psib) psib->SetFreeDraining();
 		FESlidingInterfaceBiphasicMixed* psbm = dynamic_cast<FESlidingInterfaceBiphasicMixed*>(pci);

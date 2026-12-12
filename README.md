@@ -96,9 +96,13 @@ How the deterministic mode works:
 
 ## Scope
 
-**Kept:** FECore, FEBioMech (solids, rigid bodies, contact, springs), FEBioMix (biphasic and the `sliding2` contact used by published spine models), FEBioXML, FEBioPlot, NumCore, FEAMR, FEBioLib, `febio4`.
+**Kept:** FECore, FEBioMech (solids, rigid bodies, contact, springs), FEBioMix (biphasic only, and the `sliding2` contact used by published spine models), FEBioXML, FEBioPlot, NumCore, FEBioLib, `febio4`.
 
-**Removed (1.0.0):** fluid/FSI, multiscale (RVE), optimization, image analysis and material diagnostics. Use upstream FEBio for those.
+**Removed:**
+- 1.0.0: fluid/FSI, multiscale (RVE), optimization, image analysis and material diagnostics.
+- 3.0.0: adaptive meshing (FEAMR: mesh refinement, erosion, MMG remeshing, `<MeshAdaptor>`); solute, triphasic and multiphasic mixtures and chemical reactions (the `solute` and `multiphasic` modules); the upstream release infrastructure (Docker, AWS/Packer images).
+
+Use upstream FEBio for those.
 
 ## Repository
 

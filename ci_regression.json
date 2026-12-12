@@ -1,0 +1,642 @@
+[
+ {
+  "model": "hex8_bfgs",
+  "qoi": {
+   "rom_deg": {},
+   "idp": {},
+   "facet_force": {}
+  },
+  "qoi_diff": {
+   "rom_deg": null,
+   "idp": null,
+   "facet_force": null
+  },
+  "neq": 1715,
+  "iters": [
+   18,
+   18
+  ],
+  "refs": [
+   5,
+   5
+  ],
+  "det": [
+   true,
+   true,
+   true
+  ],
+  "linsolve": [
+   0.0368283,
+   0.031082
+  ],
+  "max_diff_rel": 2.458759674258e-16,
+  "passed": true,
+  "reasons": [],
+  "stderr": null
+ },
+ {
+  "model": "hex8_newton_mr",
+  "qoi": {
+   "rom_deg": {},
+   "idp": {},
+   "facet_force": {}
+  },
+  "qoi_diff": {
+   "rom_deg": null,
+   "idp": null,
+   "facet_force": null
+  },
+  "neq": 1715,
+  "iters": [
+   16,
+   16
+  ],
+  "refs": [
+   16,
+   16
+  ],
+  "det": [
+   true,
+   true,
+   true
+  ],
+  "linsolve": [
+   0.0611044,
+   0.0604442
+  ],
+  "max_diff_rel": 3.506227322354e-16,
+  "passed": true,
+  "reasons": [],
+  "stderr": null
+ },
+ {
+  "model": "hex20_newton",
+  "qoi": {
+   "rom_deg": {},
+   "idp": {},
+   "facet_force": {}
+  },
+  "qoi_diff": {
+   "rom_deg": null,
+   "idp": null,
+   "facet_force": null
+  },
+  "neq": 2095,
+  "iters": [
+   15,
+   15
+  ],
+  "refs": [
+   15,
+   15
+  ],
+  "det": [
+   true,
+   true,
+   true
+  ],
+  "linsolve": [
+   0.097091,
+   0.100732
+  ],
+  "max_diff_rel": 1.999962695453661e-14,
+  "passed": true,
+  "reasons": [],
+  "stderr": null
+ },
+ {
+  "model": "hex8_nonsymmetric",
+  "qoi": {
+   "rom_deg": {},
+   "idp": {},
+   "facet_force": {}
+  },
+  "qoi_diff": {
+   "rom_deg": null,
+   "idp": null,
+   "facet_force": null
+  },
+  "neq": 1715,
+  "iters": [
+   18,
+   18
+  ],
+  "refs": [
+   5,
+   5
+  ],
+  "det": [
+   true,
+   true,
+   true
+  ],
+  "linsolve": [
+   0.0543845,
+   0.055179
+  ],
+  "max_diff_rel": 2.81905459114e-16,
+  "passed": true,
+  "reasons": [],
+  "stderr": null
+ },
+ {
+  "model": "hex8_fiber_mixture",
+  "qoi": {
+   "rom_deg": {},
+   "idp": {},
+   "facet_force": {}
+  },
+  "qoi_diff": {
+   "rom_deg": null,
+   "idp": null,
+   "facet_force": null
+  },
+  "neq": 1715,
+  "iters": [
+   15,
+   15
+  ],
+  "refs": [
+   15,
+   15
+  ],
+  "det": [
+   true,
+   true,
+   true
+  ],
+  "linsolve": [
+   0.0561898,
+   0.0600997
+  ],
+  "max_diff_rel": 2.00002774758401e-15,
+  "passed": true,
+  "reasons": [],
+  "stderr": null
+ },
+ {
+  "model": "hex8_follower_pressure",
+  "qoi": {
+   "rom_deg": {},
+   "idp": {},
+   "facet_force": {}
+  },
+  "qoi_diff": {
+   "rom_deg": null,
+   "idp": null,
+   "facet_force": null
+  },
+  "neq": 1715,
+  "iters": [
+   30,
+   30
+  ],
+  "refs": [
+   5,
+   5
+  ],
+  "det": [
+   true,
+   true,
+   true
+  ],
+  "linsolve": [
+   0.0362577,
+   0.0359226
+  ],
+  "max_diff_rel": 8.610416531983846e-17,
+  "passed": true,
+  "reasons": [],
+  "stderr": null
+ },
+ {
+  "model": "hex20_follower_pressure",
+  "qoi": {
+   "rom_deg": {},
+   "idp": {},
+   "facet_force": {}
+  },
+  "qoi_diff": {
+   "rom_deg": null,
+   "idp": null,
+   "facet_force": null
+  },
+  "neq": 968,
+  "iters": [
+   23,
+   23
+  ],
+  "refs": [
+   23,
+   23
+  ],
+  "det": [
+   true,
+   true,
+   true
+  ],
+  "linsolve": [
+   0.0898072,
+   0.0429873
+  ],
+  "max_diff_rel": 3.805020154908715e-16,
+  "passed": true,
+  "reasons": [],
+  "stderr": null
+ },
+ {
+  "model": "hex8_prestrain",
+  "qoi": {
+   "rom_deg": {},
+   "idp": {},
+   "facet_force": {}
+  },
+  "qoi_diff": {
+   "rom_deg": null,
+   "idp": null,
+   "facet_force": null
+  },
+  "neq": 1715,
+  "iters": [
+   19,
+   19
+  ],
+  "refs": [
+   5,
+   5
+  ],
+  "det": [
+   true,
+   true,
+   true
+  ],
+  "linsolve": [
+   0.0315046,
+   0.0295145
+  ],
+  "max_diff_rel": 2.857725202172e-16,
+  "passed": true,
+  "reasons": [],
+  "stderr": null
+ },
+ {
+  "model": "hex8_prestrain_uncoupled",
+  "qoi": {
+   "rom_deg": {},
+   "idp": {},
+   "facet_force": {}
+  },
+  "qoi_diff": {
+   "rom_deg": null,
+   "idp": null,
+   "facet_force": null
+  },
+  "neq": 1715,
+  "iters": [
+   17,
+   17
+  ],
+  "refs": [
+   17,
+   17
+  ],
+  "det": [
+   true,
+   true,
+   true
+  ],
+  "linsolve": [
+   0.0572459,
+   0.0526708
+  ],
+  "max_diff_rel": 4.0157232778499997e-16,
+  "passed": true,
+  "reasons": [],
+  "stderr": null
+ },
+ {
+  "model": "shell_quad4",
+  "qoi": {
+   "rom_deg": {},
+   "idp": {},
+   "facet_force": {}
+  },
+  "qoi_diff": {
+   "rom_deg": null,
+   "idp": null,
+   "facet_force": null
+  },
+  "neq": 864,
+  "iters": [
+   48,
+   48
+  ],
+  "refs": [
+   8,
+   8
+  ],
+  "det": [
+   true,
+   true,
+   true
+  ],
+  "linsolve": [
+   0.0187446,
+   0.0152729
+  ],
+  "max_diff_rel": 2.4999100012301767e-13,
+  "passed": true,
+  "reasons": [],
+  "stderr": null
+ },
+ {
+  "model": "hex8_tied_lagmult",
+  "qoi": {
+   "rom_deg": {},
+   "idp": {},
+   "facet_force": {}
+  },
+  "qoi_diff": {
+   "rom_deg": null,
+   "idp": null,
+   "facet_force": null
+  },
+  "neq": 725,
+  "iters": [
+   15,
+   15
+  ],
+  "refs": [
+   15,
+   15
+  ],
+  "det": [
+   true,
+   true,
+   true
+  ],
+  "linsolve": [
+   0.0711083,
+   0.0182314
+  ],
+  "max_diff_rel": 1.9999973899231804e-13,
+  "passed": true,
+  "reasons": [],
+  "stderr": null
+ },
+ {
+  "model": "hex8_joint_lagmult",
+  "qoi": {
+   "rom_deg": {},
+   "idp": {},
+   "facet_force": {}
+  },
+  "qoi_diff": {
+   "rom_deg": null,
+   "idp": null,
+   "facet_force": null
+  },
+  "neq": 536,
+  "iters": [
+   21,
+   21
+  ],
+  "refs": [
+   21,
+   21
+  ],
+  "det": [
+   true,
+   true,
+   true
+  ],
+  "linsolve": [
+   0.0762923,
+   0.0232975
+  ],
+  "max_diff_rel": 4.102444825493256e-10,
+  "passed": true,
+  "reasons": [],
+  "stderr": null
+ },
+ {
+  "model": "fsu_flex_contact",
+  "qoi": {
+   "rom_deg": {
+    "2": 2.3242618621545237
+   },
+   "idp": {
+    "nucleus": 0.13747409981442615
+   },
+   "facet_force": {
+    "f4R": 0.0,
+    "f5R": 0.0,
+    "f4L": 0.0,
+    "f5L": 0.0
+   }
+  },
+  "qoi_diff": {
+   "rom_deg": 0.0,
+   "idp": 0.0,
+   "facet_force": 0.0
+  },
+  "neq": 3471,
+  "iters": [
+   24,
+   24
+  ],
+  "refs": [
+   5,
+   5
+  ],
+  "det": [
+   true,
+   true,
+   true
+  ],
+  "linsolve": [
+   0.120263,
+   0.0383193
+  ],
+  "max_diff_rel": 4.767388398918161e-13,
+  "passed": true,
+  "reasons": [],
+  "stderr": null
+ },
+ {
+  "model": "fsu_ar_contact",
+  "qoi": {
+   "rom_deg": {
+    "2": 3.375717647918794
+   },
+   "idp": {
+    "nucleus": 0.08342336387840987
+   },
+   "facet_force": {
+    "f4R": 128.54427471370494,
+    "f5R": 128.54427471370494,
+    "f4L": 0.0,
+    "f5L": 0.0
+   }
+  },
+  "qoi_diff": {
+   "rom_deg": 0.0,
+   "idp": 0.0,
+   "facet_force": 0.0
+  },
+  "neq": 3471,
+  "iters": [
+   31,
+   31
+  ],
+  "refs": [
+   6,
+   6
+  ],
+  "det": [
+   true,
+   true,
+   true
+  ],
+  "linsolve": [
+   0.169496,
+   0.0736334
+  ],
+  "max_diff_rel": 3.6964070110455524e-13,
+  "passed": true,
+  "reasons": [],
+  "stderr": null
+ },
+ {
+  "model": "fsu_ar_sliding2",
+  "qoi": {
+   "rom_deg": {
+    "2": 3.2497465688588445
+   },
+   "idp": {
+    "nucleus": 0.07935538439581553
+   },
+   "facet_force": {
+    "f4R": 131.63554730812263,
+    "f5R": 131.63554730812263,
+    "f4L": 0.0,
+    "f5L": 0.0
+   }
+  },
+  "qoi_diff": {
+   "rom_deg": 0.0,
+   "idp": 0.0,
+   "facet_force": 0.0
+  },
+  "neq": 3471,
+  "iters": [
+   33,
+   33
+  ],
+  "refs": [
+   6,
+   6
+  ],
+  "det": [
+   true,
+   true,
+   true
+  ],
+  "linsolve": [
+   0.16763,
+   0.0782426
+  ],
+  "max_diff_rel": 3.8351520682946907e-13,
+  "passed": true,
+  "reasons": [],
+  "stderr": null
+ },
+ {
+  "model": "fsu_friction_nonsym",
+  "qoi": {
+   "rom_deg": {
+    "2": 3.251658595574407
+   },
+   "idp": {
+    "nucleus": 0.0845731220780787
+   },
+   "facet_force": {
+    "f4R": 124.57518858951951,
+    "f5R": 124.57518858951951,
+    "f4L": 0.0,
+    "f5L": 0.0
+   }
+  },
+  "qoi_diff": {
+   "rom_deg": 0.0,
+   "idp": 0.0,
+   "facet_force": 0.0
+  },
+  "neq": 3471,
+  "iters": [
+   54,
+   54
+  ],
+  "refs": [
+   8,
+   8
+  ],
+  "det": [
+   true,
+   true,
+   true
+  ],
+  "linsolve": [
+   0.316182,
+   0.168358
+  ],
+  "max_diff_rel": 3.786331674421408e-13,
+  "passed": true,
+  "reasons": [],
+  "stderr": null
+ },
+ {
+  "model": "fsu_biphasic",
+  "qoi": {
+   "rom_deg": {
+    "2": 1.8496380930481948
+   },
+   "idp": {
+    "nucleus": 0.11954494416644874
+   },
+   "facet_force": {
+    "f4R": 0.0,
+    "f5R": 0.0,
+    "f4L": 0.0,
+    "f5L": 0.0
+   }
+  },
+  "qoi_diff": {
+   "rom_deg": 0.0,
+   "idp": 0.0,
+   "facet_force": 0.0
+  },
+  "neq": 4316,
+  "iters": [
+   20,
+   20
+  ],
+  "refs": [
+   5,
+   5
+  ],
+  "det": [
+   true,
+   true,
+   true
+  ],
+  "linsolve": [
+   0.537515,
+   0.11442
+  ],
+  "max_diff_rel": 5.622750970621986e-12,
+  "passed": true,
+  "reasons": [],
+  "stderr": null
+ }
+]

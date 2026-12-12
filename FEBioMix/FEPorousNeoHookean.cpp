@@ -28,9 +28,7 @@ SOFTWARE.*/
 
 #include "stdafx.h"
 #include "FEPorousNeoHookean.h"
-#include "FEBiphasicSolute.h"
-#include "FEMultiphasic.h"
-#include "FETriphasic.h"
+#include "FEBiphasic.h"
 
 //-----------------------------------------------------------------------------
 // define the material parameters
@@ -44,11 +42,7 @@ bool FEPorousNeoHookean::Init()
 {
     FECoreBase* ancestor = GetAncestor();
     FEBiphasic* bparnt = dynamic_cast<FEBiphasic*>(ancestor);
-    FEBiphasicSolute* bsprnt = dynamic_cast<FEBiphasicSolute*>(ancestor);
-    FEMultiphasic* mparnt = dynamic_cast<FEMultiphasic*>(ancestor);
     if (bparnt) m_phisr = bparnt->m_phi0;
-    else if (bsprnt) m_phisr = bsprnt->m_phi0;
-    else if (mparnt) m_phisr = mparnt->m_phi0;
     return true;
 }
 

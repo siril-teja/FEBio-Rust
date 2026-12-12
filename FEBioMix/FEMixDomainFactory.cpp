@@ -29,13 +29,7 @@ SOFTWARE.*/
 #include "stdafx.h"
 #include "FEMixDomainFactory.h"
 #include "FEBiphasic.h"
-#include "FEBiphasicSolute.h"
-#include "FETriphasic.h"
-#include "FEMultiphasic.h"
 #include "FEBiphasicSolidDomain.h"
-#include "FEBiphasicSoluteDomain.h"
-#include "FETriphasicDomain.h"
-#include "FEMultiphasicDomain.h"
 #include <FECore/FEShellDomain.h>
 
 //-----------------------------------------------------------------------------
@@ -50,9 +44,6 @@ FEDomain* FEMixDomainFactory::CreateDomain(const FE_Element_Spec& spec, FEMesh* 
 	{
 		const char* sztype = 0;
 		if      (dynamic_cast<FEBiphasic*      >(pmat)) sztype = "biphasic-solid";
-		else if (dynamic_cast<FEBiphasicSolute*>(pmat)) sztype = "biphasic-solute-solid";
-		else if (dynamic_cast<FETriphasic*     >(pmat)) sztype = "triphasic-solid";
-		else if (dynamic_cast<FEMultiphasic*   >(pmat)) sztype = "multiphasic-solid";
 
 		if (sztype) pd = fecore_new<FESolidDomain>(sztype, pfem);
 	}
@@ -60,8 +51,6 @@ FEDomain* FEMixDomainFactory::CreateDomain(const FE_Element_Spec& spec, FEMesh* 
 	{
 		const char* sztype = 0;
 		if      (dynamic_cast<FEBiphasic*      >(pmat)) sztype = "biphasic-shell";
-		else if (dynamic_cast<FEBiphasicSolute*>(pmat)) sztype = "biphasic-solute-shell";
-		else if (dynamic_cast<FEMultiphasic*   >(pmat)) sztype = "multiphasic-shell";
 
 		if (sztype) pd = fecore_new<FEShellDomain>(sztype, pfem);
 	}

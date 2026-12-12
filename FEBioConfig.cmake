@@ -6,7 +6,6 @@ cmake_minimum_required(VERSION 3.15)
 # Exposes one imported target per FEBio library.
 #
 # Targets:
-#     FEBio::FEAMR
 #     FEBio::FEBioLib
 #     FEBio::FEBioMech
 #     FEBio::FECore
@@ -25,7 +24,6 @@ set(_FEBIO_LIBS
     FEBioPlot
     FEBioXML
     FEBioLib
-    FEAMR
 )
 
 # ------------------------------------------------------------------------------

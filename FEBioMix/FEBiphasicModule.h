@@ -34,17 +34,3 @@ public:
 	FEBiphasicModule();
 	void InitModel(FEModel* fem) override;
 };
-
-class FEBIOMIX_API FEBiphasicSoluteModule : public FEBiphasicModule
-{
-public:
-	FEBiphasicSoluteModule();
-	void InitModel(FEModel* fem) override;
-};
-
-class FEBIOMIX_API FEMultiphasicModule : public FEBiphasicSoluteModule
-{
-public:
-	FEMultiphasicModule();
-	void InitModel(FEModel* fem) override;
-};
