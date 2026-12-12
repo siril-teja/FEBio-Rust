@@ -12,6 +12,12 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.0.1] - 2026-12-12
+
+### Changed
+- **Finley et al. (2018) models are stored as plain text.** The two nested SimTK zip archives in `models/finley2018/` are replaced by their 16 `.feb` inputs and 12 reference `.log` files (`49F/`, `59F/`), byte-identical to the archive contents (CRLF kept via `.gitattributes`; per-file `SHA256SUMS`; archive checksums recorded in the models README). The repository now tracks no binary simulation inputs, results or logs.
+- `rust/bench/finley/run_finley.py` reads the models from those directories (no `zipfile`); `ci_smoke.py` checks for them.
+
 ## [3.0.0] - 2026-12-12
 
 ### Removed (breaking)

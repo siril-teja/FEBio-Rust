@@ -7,7 +7,7 @@ quantities of interest (rust/bench/qoi.py): range of motion (rotation of every r
 body), intradiscal pressure per nucleus and facet contact force per contact surface.
 Configurations after the first are compared with the first on those quantities.
 
-The models are FEBio 2.5 files. They are unpacked from models/finley2018/*.zip and
+The models are FEBio 2.5 files. They are read from models/finley2018/{49F,59F}/ and
 rewritten for FEBio 4 by convert_feb25.py: purely syntactic changes, identical for every
 configuration. The only other change is the log request: rigid-body kinematics are
 written for all rigid bodies instead of body 1. That is output only and does not
@@ -27,7 +27,6 @@ import re
 import subprocess
 import sys
 import time
-import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
@@ -36,22 +35,19 @@ from convert_feb25 import convert  # noqa: E402
 sys.path.insert(0, os.path.join(HERE, ".."))
 import qoi as Q  # noqa: E402
 
-ZIPS = sorted(glob.glob(os.path.join(ROOT, "models", "finley2018", "*.zip")))
+MODELS = os.path.join(ROOT, "models", "finley2018")
+SRC = sorted(glob.glob(os.path.join(MODELS, "*F", "*.feb")))
 
 
 def unpack(workdir):
-    """Unpack the nested archives (outer zip -> 49F.zip / 59F.zip -> .feb, .log)."""
+    """Directory holding the original .feb / .log files (one flat directory; the models
+    are kept as text in models/finley2018/49F and 59F)."""
     src = os.path.join(workdir, "src")
     os.makedirs(src, exist_ok=True)
-    for z in ZIPS:
-        with zipfile.ZipFile(z) as outer:
-            for inner_name in outer.namelist():
-                with outer.open(inner_name) as fh, zipfile.ZipFile(fh) as inner:
-                    for name in inner.namelist():
-                        base = os.path.basename(name)
-                        if base and not os.path.exists(os.path.join(src, base)):
-                            with inner.open(name) as fi, open(os.path.join(src, base), "wb") as fo:
-                                fo.write(fi.read())
+    for f in SRC + sorted(glob.glob(os.path.join(MODELS, "*F", "*.log"))):
+        dst = os.path.join(src, os.path.basename(f))
+        if not os.path.exists(dst):
+            os.symlink(f, dst)
     return src
 
 
@@ -145,8 +141,8 @@ def main():
     ap.add_argument("--reps", type=int, default=1)
     ap.add_argument("--out", default="finley_results.json")
     a = ap.parse_args()
-    if not ZIPS:
-        sys.exit("no models/finley2018/*.zip found")
+    if not SRC:
+        sys.exit("no models/finley2018/*F/*.feb found")
     os.makedirs(a.workdir, exist_ok=True)
     src = unpack(a.workdir)
     configs = []

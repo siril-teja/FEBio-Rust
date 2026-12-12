@@ -9,10 +9,14 @@ Subject-specific FEBio models of the human lumbar spine, L1–L5, without the sa
 
 ## Files
 
-| archive | inner archive | models |
+The models are stored as plain text, byte-for-byte as published, so every input and reference log can be read, diffed and reviewed. `.gitattributes` keeps their CRLF line endings, and `SHA256SUMS` lists the checksum of each file (`cd models/finley2018 && sha256sum -c SHA256SUMS`).
+
+| directory | models | from SimTK archive (sha256) |
 |---|---|---|
-| `Model149y.o.F-latest.zip` | `49F.zip` | `49F_L12/L23/L34/L45_{hex,hybrid}`; `49F_L15_{hex,hybrid,tet10}` |
-| `Model259y.o.F-latest.zip` | `59F.zip` | `59F_L12/L23/L34/L45/L15_hybrid` |
+| `49F/` | `49F_L12/L23/L34/L45_{hex,hybrid}`; `49F_L15_{hex,hybrid,tet10}` | `Model149y.o.F-latest.zip` → `49F.zip` (`15b905fa…91eb`) |
+| `59F/` | `59F_L12/L23/L34/L45/L15_hybrid` | `Model259y.o.F-latest.zip` → `59F.zip` (`dfe384f4…a229`) |
+
+Full archive checksums: `15b905fa1bef4557fc172fbb96910610db7ee5f7b7097e3bda241133ab1791eb` (49F) and `dfe384f4371568c1c72524e23a4b4d7d4bd0cffc6464ec1c4608ff61ff0fa229` (59F). Until 3.0.0 the repository held these archives; 3.0.1 replaced them with their extracted contents, verified identical.
 
 - `Lxy` is a functional spinal unit; `L15` is the whole lumbar spine.
 - Meshes: `hex` is all-hexahedral, `hybrid` mixes hex and tet4, and `tet10` uses quadratic tetrahedra.
