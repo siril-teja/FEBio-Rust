@@ -37,7 +37,7 @@ Status as of 2026-12-12 (`main`, 2.0.3). Background and results: `rust/README.md
 | # | Item | Notes |
 |---|---|---|
 | E1 | ~~Upstream FEBio workflows stay pending in this fork~~ **Done** | Removed in favor of the Linux-only `Rust solver CI` and `PR policy` workflows. | — |
-| E2 | **MKL CMake integration** | `FindDependencies.cmake`/`CMakeLists.txt` only look for `lib*.a`. CI uses `ci/rust/setup-mkl.sh` (symlinks `.so` under `.a` names, MKL 2024.2 pinned because 2025 dropped `mkl_dcsrtrsv`). A proper `.so` search would be cleaner. |
+| E2 | ~~MKL CMake integration~~ **Done (2.0.4)** | `findLib` falls back to shared libraries (`lib<name>.so`, `.dylib` and versioned `.so.N`) when no static library is found, so MKL from PyPI links directly. `ci/rust/setup-mkl.sh` no longer creates `.a` symlinks. |
 | E3 | **Static linking of the Rust crate** | faer's x86 gemm crashes when its static archive is embedded in `libnumcore.so`, so the crate is a `cdylib`. Revisit with newer faer and file upstream. |
 | E4 | **Portability** | The crate builds with `-C target-cpu=native`. Release binaries need a portable target (or runtime dispatch). Windows/macOS builds of the Rust path are untested. |
 | E5 | **Default solver** | `rust` is opt-in (`<linear_solver type="rust"/>`). Making it the default needs V3–V5 first. |

@@ -12,6 +12,13 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [2.0.4] - 2026-12-12
+
+### Build
+- **CMake finds shared MKL libraries (OPEN_ITEMS E2).** On Linux and macOS, `findLib` now falls back to `lib<name>.so`, `lib<name>.dylib` and versioned `lib<name>.so.N` when there is no `lib<name>.a`. MKL installed from PyPI (`mkl-devel`, shared libraries only) now links without workarounds. Checked: configure and link `febio4` against a PyPI MKL 2024.2 directory containing only `.so.2` files; PARDISO runs normally.
+- `ci/rust/setup-mkl.sh` no longer links the shared objects under `.a` names.
+- BUILD.md: how to use MKL from PyPI.
+
 ## [2.0.3] - 2026-12-12
 
 ### Tests
