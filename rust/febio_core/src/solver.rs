@@ -477,6 +477,8 @@ pub struct StaticSolver<'a> {
     pub ctrl: Control,
     lcs: LoadCurves,
     blocks: Vec<Block>,
+    /// solver block of each model element block (None: not a deformable solid block)
+    block_of: Vec<Option<usize>>,
     springs: Springs,
     loads: Vec<(PressureLoad, Vec<FacetTraits>)>,
     bcs: Vec<Bc>,
@@ -501,7 +503,7 @@ pub struct StaticSolver<'a> {
     /// equation lists added to the matrix pattern by contact
     extra: Vec<Vec<i64>>,
     /// total contact force of every sliding-interface surface at the last residual
-    surface_forces: Vec<(String, [f64; 3])>,
+    pub(crate) surface_forces: Vec<(String, [f64; 3])>,
     /// nodal displacements (all nodes)
     pub u: Vec<[f64; 3]>,
     /// total displacement of the converged state, and the step increment (by equation)
@@ -531,6 +533,37 @@ pub struct StaticSolver<'a> {
     pub log: bool,
     /// wall time spent in the solver's phases
     pub prof: Profile,
+    /// record reaction forces at every residual evaluation (plot / log output needs them)
+    pub track_reactions: bool,
+    /// reaction forces of the last residual evaluation
+    pub react: Option<Reactions>,
+    /// rigid body velocities and accelerations of the last converged step
+    pub rkin: Vec<RigidKinematics>,
+    /// plot and log file output, written at t = 0 and after every converged step
+    pub output: Option<Box<crate::output::Output>>,
+}
+
+/// Rigid body velocity, acceleration, angular velocity and angular acceleration from
+/// FEBio's Newmark update (FERigidSolverNew::UpdateRigidBodies, beta = 1/4, gamma = 1/2),
+/// which FEBio evaluates (and plots) in static analyses too.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RigidKinematics {
+    pub v: [f64; 3],
+    pub a: [f64; 3],
+    pub w: [f64; 3],
+    pub al: [f64; 3],
+}
+
+/// FEBio's reaction forces of the last residual evaluation.
+#[derive(Clone, Debug, Default)]
+pub struct Reactions {
+    /// nodal reaction forces (FENode::get_load3: internal forces of every constrained or
+    /// free node; rigid nodes carry their body's internal force on its free translations)
+    pub node: Vec<[f64; 3]>,
+    /// rigid body reaction force and moment about the center of mass (FERigidBody::m_Fr,
+    /// m_Mr: minus every force assembled on the body's nodes)
+    pub rigid_force: Vec<[f64; 3]>,
+    pub rigid_moment: Vec<[f64; 3]>,
 }
 
 /// Write access to the part of the stiffness matrix whose major index (CSC column /
@@ -718,7 +751,11 @@ impl<'a> StaticSolver<'a> {
         let lcs = LoadCurves::from_model(m)?;
         let rigid = RigidSystem::from_model(m)?;
         let mut blocks = Vec::new();
-        for b in m.blocks.iter().filter(|b| b.kind.is_solid()) {
+        let mut block_of = vec![None; m.blocks.len()];
+        for (bi, b) in m.blocks.iter().enumerate() {
+            if !b.kind.is_solid() {
+                continue;
+            }
             let key = b
                 .material
                 .as_deref()
@@ -757,6 +794,7 @@ impl<'a> StaticSolver<'a> {
                 ));
             }
             let g0 = reference_gradients(&tr, &elems, &m.nodes);
+            block_of[bi] = Some(blocks.len());
             blocks.push(Block { tr, mat, elems, g0 });
         }
         let springs = Springs::from_model(m, &lcs)?;
@@ -880,6 +918,7 @@ impl<'a> StaticSolver<'a> {
             ctrl,
             lcs,
             blocks,
+            block_of,
             springs,
             loads,
             bcs,
@@ -922,6 +961,10 @@ impl<'a> StaticSolver<'a> {
             steps: Vec::new(),
             log: false,
             prof: Profile::default(),
+            track_reactions: false,
+            react: None,
+            rkin: Vec::new(),
+            output: None,
         };
         s.build_pattern()?;
         Ok(s)
@@ -1427,6 +1470,150 @@ impl<'a> StaticSolver<'a> {
         }
     }
 
+    /// FESolidSolver2::Residual's reaction forces from the assembled internal forces gint
+    /// (elements and springs), contact forces fc and surface loads fp at positions x
+    fn reactions(
+        &self,
+        x: &[[f64; 3]],
+        gint: &[[f64; 3]],
+        fc: &[[f64; 3]],
+        fp: &[[f64; 3]],
+    ) -> Reactions {
+        let nb = self.rigid.bodies.len();
+        let mut body_int = vec![[0.0; 3]; nb];
+        let mut rf = vec![[0.0; 3]; nb];
+        let mut rm = vec![[0.0; 3]; nb];
+        for a in 0..x.len() {
+            if let Some(b) = self.rigid.node_body[a] {
+                let g = [
+                    gint[a][0] + fc[a][0] + fp[a][0],
+                    gint[a][1] + fc[a][1] + fp[a][1],
+                    gint[a][2] + fc[a][2] + fp[a][2],
+                ];
+                let rt = self.rigid.bodies[b].rt;
+                let arm = [x[a][0] - rt[0], x[a][1] - rt[1], x[a][2] - rt[2]];
+                let m = [
+                    arm[1] * g[2] - arm[2] * g[1],
+                    arm[2] * g[0] - arm[0] * g[2],
+                    arm[0] * g[1] - arm[1] * g[0],
+                ];
+                for i in 0..3 {
+                    rf[b][i] -= g[i];
+                    rm[b][i] -= m[i];
+                    body_int[b][i] += gint[a][i];
+                }
+            }
+        }
+        let node = (0..x.len())
+            .map(|a| {
+                let mut v = [0.0; 3];
+                for d in 0..3 {
+                    v[d] = match self.rigid.node_body[a] {
+                        // FEBio: free dofs hold the internal force only, prescribed dofs
+                        // every assembled force (internal and external)
+                        None if self.id[a][d] >= 0 => gint[a][d],
+                        None if self.id[a][d] < -1 => gint[a][d] + fc[a][d] + fp[a][d],
+                        None => 0.0,
+                        Some(b) if self.rlm[b][d] >= 0 => body_int[b][d],
+                        Some(_) => 0.0,
+                    };
+                }
+                v
+            })
+            .collect();
+        Reactions {
+            node,
+            rigid_force: rf,
+            rigid_moment: rm,
+        }
+    }
+
+    /// element averages over the integration points of the Cauchy stress (xx, yy, zz, xy,
+    /// yz, xz) and of J = det F, for the elements of model element block `mb`; None for a
+    /// block that is not deformable solid (rigid, discrete)
+    pub fn element_averages(&self, mb: usize) -> Option<Vec<([f64; 6], f64)>> {
+        let b = &self.blocks[self.block_of.get(mb).copied().flatten()?];
+        let x = self.positions();
+        let ng = b.tr.gauss_points();
+        let out = self.pool.install(|| {
+            b.elems
+                .par_iter()
+                .zip(&b.g0)
+                .map(|((conn, q, r0), g0)| {
+                    let xt: Vec<[f64; 3]> = conn.iter().map(|&a| x[a]).collect();
+                    let mut gr = [[0.0; 3]; MAXN];
+                    let mut s = [0.0; 6];
+                    let mut j = 0.0;
+                    for g in 0..ng {
+                        let (f, _) = kinematics(&b.tr, g0, &xt, g, &mut gr);
+                        let sg = b.mat.stress(&f, &Point { q: *q, r0: r0[g] });
+                        s[0] += sg[0][0];
+                        s[1] += sg[1][1];
+                        s[2] += sg[2][2];
+                        s[3] += sg[0][1];
+                        s[4] += sg[1][2];
+                        s[5] += sg[0][2];
+                        j += det3(&f);
+                    }
+                    for v in &mut s {
+                        *v /= ng as f64;
+                    }
+                    (s, j / ng as f64)
+                })
+                .collect()
+        });
+        Some(out)
+    }
+
+    /// Newmark kinematics of the rigid bodies after a converged step of size dt
+    fn rigid_newmark(&mut self, dt: f64) {
+        let (beta, gamma) = (0.25, 0.5);
+        let a = 1.0 / (beta * dt);
+        let b = a / dt;
+        let c = 1.0 - 0.5 / beta;
+        self.rkin
+            .resize(self.rigid.bodies.len(), RigidKinematics::default());
+        for (k, rb) in self.rigid.bodies.iter().enumerate() {
+            let p = self.rkin[k];
+            let (rp, qp) = self.rprev[k];
+            let mut n = RigidKinematics::default();
+            for i in 0..3 {
+                n.a[i] = (rb.rt[i] - rp[i]) * b - p.v[i] * a + p.a[i] * c;
+                n.v[i] = p.v[i] + (p.a[i] * (1.0 - gamma) + n.a[i] * gamma) * dt;
+            }
+            let nq = qp.x * qp.x + qp.y * qp.y + qp.z * qp.z + qp.w * qp.w;
+            let qpi = Quat {
+                x: -qp.x / nq,
+                y: -qp.y / nq,
+                z: -qp.z / nq,
+                w: qp.w / nq,
+            };
+            let q = rb.q.mul(&qpi).unit();
+            let vq = cayley_vector(&q);
+            for i in 0..3 {
+                n.w[i] = vq[i] * (a * gamma) - p.w[i]
+                    + (p.w[i] + p.al[i] * dt / 2.0) * (2.0 - gamma / beta);
+                n.al[i] = vq[i] * b - p.w[i] * a + p.al[i] * c;
+            }
+            // quatd::RotateVector (no-op for the identity)
+            if q.w != 0.0 && (q.x, q.y, q.z) != (0.0, 0.0, 0.0) {
+                n.w = q.rotate(&n.w);
+                n.al = q.rotate(&n.al);
+            }
+            self.rkin[k] = n;
+        }
+    }
+
+    /// write the plot / log state of the current solution (step: converged steps so far)
+    fn write_output(&mut self, step: usize) -> Result<(), String> {
+        if let Some(mut o) = self.output.take() {
+            let r = o.write_state(self, step);
+            self.output = Some(o);
+            r?;
+        }
+        Ok(())
+    }
+
     /// residual R = f_ext - f_int at the current state (free equations), checking for
     /// inverted elements
     fn residual(&mut self, t: f64) -> Result<Vec<f64>, StepError> {
@@ -1434,6 +1621,13 @@ impl<'a> StaticSolver<'a> {
         let t0 = Instant::now();
         let x = self.positions();
         let mut r = vec![0.0; self.neq];
+        // internal forces per node as assembled (-f_int), for the reaction forces
+        let track = self.track_reactions;
+        let mut gint = if track {
+            vec![[0.0; 3]; x.len()]
+        } else {
+            Vec::new()
+        };
         for b in &self.blocks {
             let xr = &x;
             let fes: Vec<Vec<[f64; 3]>> = self.pool.install(|| {
@@ -1446,6 +1640,15 @@ impl<'a> StaticSolver<'a> {
             for ((conn, _, _), fe) in b.elems.iter().zip(&fes) {
                 for (a, &na) in conn.iter().enumerate() {
                     self.add_nodal_force(&mut r, na, [-fe[a][0], -fe[a][1], -fe[a][2]], &x[na]);
+                }
+            }
+            if track {
+                for ((conn, _, _), fe) in b.elems.iter().zip(&fes) {
+                    for (a, &na) in conn.iter().enumerate() {
+                        for i in 0..3 {
+                            gint[na][i] -= fe[a][i];
+                        }
+                    }
                 }
             }
             self.prof.res_scatter += tsc.elapsed().as_secs_f64();
@@ -1485,6 +1688,14 @@ impl<'a> StaticSolver<'a> {
                     r[self.rlm[b][j] as usize] += fa[j];
                 }
             }
+        }
+        if track {
+            for a in 0..x.len() {
+                for i in 0..3 {
+                    gint[a][i] -= fs[a][i];
+                }
+            }
+            self.react = Some(self.reactions(&x, &gint, &fc, &fp));
         }
         self.prof.res_other += t2.elapsed().as_secs_f64();
         if r.iter().any(|v| v.is_nan()) {
@@ -2163,6 +2374,8 @@ impl<'a> StaticSolver<'a> {
         if let Some(st) = ts.as_mut() {
             dt = st.auto_time_step(0, self.time, dt, tend, &self.lcs);
         }
+        self.track_reactions |= self.output.as_ref().is_some_and(|o| o.needs_reactions());
+        self.write_output(self.steps.len())?;
         let mut retries = 0usize;
         while tend - self.time > eps {
             let saved = (
@@ -2178,6 +2391,7 @@ impl<'a> StaticSolver<'a> {
             let t = self.time;
             match self.quasin(t) {
                 Ok((niter, nref, nrhs)) => {
+                    self.rigid_newmark(t - saved.2);
                     self.steps.push(StepInfo {
                         time: t,
                         iterations: niter,
@@ -2192,6 +2406,12 @@ impl<'a> StaticSolver<'a> {
                         );
                     }
                     retries = 0;
+                    let last = tend - self.time <= eps;
+                    let must = ts.as_ref().is_some_and(|st| st.nmust >= 0);
+                    if let Some(o) = self.output.as_mut() {
+                        o.set_flags(last, must);
+                    }
+                    self.write_output(self.steps.len())?;
                     if let Some(st) = ts.as_mut() {
                         st.retries = 0;
                         if self.time + eps < tend {

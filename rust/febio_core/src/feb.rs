@@ -96,6 +96,7 @@ pub fn read_str(text: &str) -> Result<Model, Error> {
             _ => m.sections.push(tree(sec)),
         }
     }
+    m.mesh_domains = domains.iter().map(|(part, _)| part.clone()).collect();
     for (part, mat) in domains {
         for b in m
             .blocks
@@ -158,6 +159,13 @@ fn index(ids: &HashMap<i64, usize>, id: i64, what: &str) -> Result<usize, Error>
         .ok_or_else(|| Error::Format(format!("unknown node {id} in {what}")))
 }
 
+fn add_node_set(m: &mut Model, name: &str, set: Vec<usize>) {
+    if !m.node_sets.contains_key(name) {
+        m.node_set_order.push(name.to_string());
+    }
+    m.node_sets.insert(name.to_string(), set);
+}
+
 fn read_mesh(
     sec: roxmltree::Node,
     m: &mut Model,
@@ -168,6 +176,7 @@ fn read_mesh(
         .children()
         .filter(|n| n.is_element() && n.tag_name().name() == "Nodes")
     {
+        let first = m.nodes.len();
         for nd in nodes
             .children()
             .filter(|n| n.is_element() && n.tag_name().name() == "node")
@@ -185,6 +194,10 @@ fn read_mesh(
             }
             m.nodes.push([x[0], x[1], x[2]]);
             m.node_ids.push(id);
+        }
+        // FEBio turns a named <Nodes> section into a node set
+        if let Some(name) = nodes.attribute("name") {
+            add_node_set(m, name, (first..m.nodes.len()).collect());
         }
     }
     for n in sec.children().filter(|n| n.is_element()) {
@@ -239,7 +252,7 @@ fn read_mesh(
                         set.push(index(ids, v, "node set")?);
                     }
                 }
-                m.node_sets.insert(name, set);
+                add_node_set(m, &name, set);
             }
             "Surface" => {
                 let name = n.attribute("name").unwrap_or("").to_string();
@@ -252,6 +265,9 @@ fn read_mesh(
                         v.push(index(ids, x, "surface facet")?);
                     }
                     facets.push((kind, v));
+                }
+                if !m.surfaces.contains_key(&name) {
+                    m.surface_order.push(name.clone());
                 }
                 m.surfaces.insert(name, facets);
             }

@@ -1,0 +1,179 @@
+//! Plot and log output (ROADMAP 4.9). The chunk layout and values were checked against
+//! FEBio's own files with rust/bench/core/xplt_compare.py; here: a homogeneous stretch
+//! whose stresses, reactions and data records are known.
+use febio_core::output::Output;
+use febio_core::read_str;
+use febio_core::solver::StaticSolver;
+
+mod common;
+use common::cube;
+
+/// (id, payload) of the chunks in buf
+fn chunks(buf: &[u8]) -> Vec<(u32, &[u8])> {
+    let mut out = Vec::new();
+    let mut p = 0;
+    while p + 8 <= buf.len() {
+        let id = u32::from_le_bytes(buf[p..p + 4].try_into().unwrap());
+        let n = u32::from_le_bytes(buf[p + 4..p + 8].try_into().unwrap()) as usize;
+        out.push((id, &buf[p + 8..p + 8 + n]));
+        p += 8 + n;
+    }
+    assert_eq!(p, buf.len(), "chunk sizes do not add up");
+    out
+}
+
+fn child(buf: &[u8], id: u32) -> &[u8] {
+    chunks(buf)
+        .into_iter()
+        .find(|c| c.0 == id)
+        .unwrap_or_else(|| panic!("no chunk {id:08x}"))
+        .1
+}
+
+fn floats(b: &[u8]) -> Vec<f32> {
+    b.chunks(4)
+        .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+        .collect()
+}
+
+/// region data of the var-th variable of a state data class
+fn var_data(class: &[u8], var: usize) -> Vec<(u32, Vec<f32>)> {
+    let v = chunks(class)
+        .into_iter()
+        .filter(|c| c.0 == 0x0202_0001)
+        .nth(var)
+        .unwrap()
+        .1;
+    chunks(child(v, 0x0202_0003))
+        .into_iter()
+        .map(|(r, d)| (r, floats(d)))
+        .collect()
+}
+
+#[test]
+fn plot_and_log_of_a_uniaxial_stretch() {
+    let lam = 1.2;
+    let out = r#"<Output><plotfile type="febio"><var type="displacement"/>
+<var type="reaction forces"/><var type="stress"/><var type="relative volume"/>
+<var type="not a variable"/></plotfile>
+<logfile><node_data data="uz;Rz">27</node_data><element_data data="sz;J" delim=",">1,8</element_data></logfile></Output>
+</febio_spec>"#;
+    let txt = cube(
+        lam,
+        "<dtol>1e-10</dtol><etol>1e-14</etol><rtol>1e-14</rtol>",
+    )
+    .replace("</febio_spec>", out);
+    let m = read_str(&txt).unwrap();
+    let dir = std::env::temp_dir().join(format!("febio_rs_out_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (pp, lp) = (dir.join("c.xplt"), dir.join("c.log"));
+    let mut s = StaticSolver::new(&m, 2).unwrap();
+    s.output = Some(Box::new(Output::new(&m, Some(&pp), Some(&lp)).unwrap()));
+    s.solve().unwrap();
+
+    // analytic state: lateral stretch l, sigma_zz
+    let (e, v) = (1.0f64, 0.3f64);
+    let (mu, la) = (e / (2.0 * (1.0 + v)), e * v / ((1.0 + v) * (1.0 - 2.0 * v)));
+    let mut l = 1.0f64;
+    for _ in 0..50 {
+        let f = mu * (l * l - 1.0) + la * (lam * l * l).ln();
+        l -= f / (2.0 * mu * l + 2.0 * la / l);
+    }
+    let j = lam * l * l;
+    let szz = mu / j * (lam * lam - 1.0) + la * j.ln() / j;
+
+    let buf = std::fs::read(&pp).unwrap();
+    assert_eq!(&buf[..4], &0x0046_4542u32.to_le_bytes());
+    let top = chunks(&buf[4..]);
+    let ids: Vec<u32> = top.iter().map(|c| c.0).collect();
+    assert_eq!(
+        ids,
+        [
+            0x0100_0000,
+            0x0104_0000,
+            0x0200_0000,
+            0x0200_0000,
+            0x0200_0000,
+            0x0200_0000,
+            0x0200_0000
+        ]
+    );
+    // dictionary: 2 nodal + 2 domain variables (the unknown one skipped)
+    let dic = child(top[0].1, 0x0102_0000);
+    assert_eq!(chunks(child(dic, 0x0102_3000)).len(), 2);
+    assert_eq!(chunks(child(dic, 0x0102_4000)).len(), 2);
+    // mesh: 27 nodes, one hex domain of 8 elements, the named <Nodes> + 4 node sets
+    let mesh = top[1].1;
+    let nodes = child(child(mesh, 0x0104_1000), 0x0104_1200);
+    assert_eq!(nodes.len(), 27 * 16);
+    assert_eq!(chunks(child(mesh, 0x0104_4000)).len(), 5);
+    let dom = child(child(mesh, 0x0104_2000), 0x0104_2100);
+    assert_eq!(chunks(child(dom, 0x0104_2200)).len(), 8);
+
+    let times: Vec<f32> = top[2..]
+        .iter()
+        .map(|c| floats(child(child(c.1, 0x0201_0000), 0x0201_0002))[0])
+        .collect();
+    assert_eq!(times, [0.0, 0.25, 0.5, 0.75, 1.0]);
+    let last = child(top[6].1, 0x0202_0000);
+    let nd = child(last, 0x0202_0300);
+    let u = &var_data(nd, 0)[0].1;
+    for (k, uk) in s.u.iter().enumerate() {
+        for i in 0..3 {
+            assert_eq!(u[3 * k + i], uk[i] as f32);
+        }
+    }
+    // reactions: the top face carries sigma_zz times its current area l^2; FEBio stores
+    // -m_Fr, minus the internal force, so a tensile reaction is negative
+    let r = &var_data(nd, 1)[0].1;
+    let fz: f64 = m
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, x)| x[2] == 1.0)
+        .map(|(k, _)| r[3 * k + 2] as f64)
+        .sum();
+    assert!(
+        (fz + szz * l * l).abs() < 1e-5 * szz,
+        "{fz} vs {}",
+        -szz * l * l
+    );
+    let el = child(last, 0x0202_0400);
+    let st = var_data(el, 0);
+    assert_eq!(st[0].0, 1);
+    for e in 0..8 {
+        let sg = &st[0].1[6 * e..6 * e + 6];
+        assert!((sg[2] as f64 - szz).abs() < 1e-5 * szz);
+        assert!(sg[0].abs() < 1e-6 && sg[3].abs() < 1e-6);
+    }
+    let jv = var_data(el, 1);
+    assert!(jv[0].1.iter().all(|&x| (x as f64 - j).abs() < 1e-6));
+    // the initial state: zero stress, J = 1
+    let first = child(child(top[2].1, 0x0202_0000), 0x0202_0400);
+    assert!(var_data(first, 0)[0].1.iter().all(|&x| x == 0.0));
+    assert!(var_data(first, 1)[0].1.iter().all(|&x| x == 1.0));
+
+    // log: two records per state, FEBio's layout
+    let log = std::fs::read_to_string(&lp).unwrap();
+    assert_eq!(log.matches("Data Record #").count(), 10);
+    let tail = log.rsplit("Data Record #2").next().unwrap();
+    let lines: Vec<&str> = tail.lines().collect();
+    assert_eq!(lines[2], "Step = 4");
+    assert_eq!(lines[3], "Time = 1");
+    assert_eq!(lines[4], "Data = sz;J");
+    let v: Vec<f64> = lines[5].split(',').map(|t| t.parse().unwrap()).collect();
+    assert_eq!(v[0], 1.0);
+    assert!((v[1] - szz).abs() < 1e-9 * szz && (v[2] - j).abs() < 1e-9);
+    assert!(lines[6].starts_with("8,"));
+    let node = log
+        .rsplit("Data = uz;Rz\n")
+        .next()
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap();
+    let nv: Vec<f64> = node.split(' ').map(|t| t.parse().unwrap()).collect();
+    assert_eq!(nv[0], 27.0);
+    assert!((nv[1] - (lam - 1.0)).abs() < 1e-12);
+    std::fs::remove_dir_all(&dir).ok();
+}

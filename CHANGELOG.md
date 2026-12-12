@@ -12,6 +12,33 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [1.16.0] - 2026-12-12
+
+### Added
+- **FEBio plot (`.xplt`) and log output from the Rust core (ROADMAP 4.9).** New module `febio_core::output`, and `--plot FILE` / `--logfile FILE` on `examples/solve`. The files open in FEBio Studio and follow FEBio's own output.
+  - **Plot:** format 0x0035 (uncompressed).
+    - Mesh: nodes; domains in `<MeshDomains>` order; discrete (spring) domains; surfaces, node / element / facet sets, parts and rigid-body objects.
+    - States follow `plot_level` (t = 0 and every converged step by default).
+    - Variables: displacement, reaction forces, stress, relative volume, Euler angle, rigid force / torque, contact force / gap / pressure / traction. Other `<var>`s are skipped with a warning.
+  - **Log:** `<logfile>` data records `node_data`, `element_data`, `face_data` (contact gap, pressure) and `rigid_body_data`, in FEBio's format.
+    - Supports item lists, `file`, `delim` and `name`, and follows `output_level`.
+  - **Reactions use FEBio's convention.** Free dofs carry the internal force. Prescribed dofs carry every assembled force, external loads included. Rigid bodies carry the sum of their nodes' forces and moments.
+  - **Rigid kinematics:** velocities and accelerations follow FEBio's Newmark update, which FEBio also runs in static analyses.
+- `rust/bench/core/xplt_compare.py` compares two plot files (mesh structure and every state variable) and two log files. `scheck.py` now checks the plot and log of every case against FEBio's.
+
+### Validation (against FEBio 4.13 runs of the same models)
+
+| model | plot | log | max rel diff |
+|---|---|---|---|
+| 13 `scheck.py` block models (solids, rigid, springs, pressure; sliding-elastic, sliding2, node-on-facet contact) | identical structure | identical records | ≤ 1e-8 (largest: reaction 9.4e-9, node-on-facet) |
+| 59F L4–L5 hybrid, 100 steps | identical structure | identical records | displacement 6.5e-9, stress 2.4e-8, reaction 2.7e-9 |
+| 49F L4–L5 hex, 100 steps | identical structure | identical records | displacement 9.5e-10, stress 5.2e-8, contact exact |
+
+QoIs computed from the Rust plot and log files:
+- **59F:** ROM 4.043286°, IDP −0.75364, facet force 0.
+- **49F:** ROM 4.041402°, IDP −0.68759, facet force right 0.44658, left 0.
+- Against the FEBio files: ROM within 2.1e-12; IDP and facet force identical.
+
 ## [1.15.6] - 2026-12-12
 
 ### Performance
