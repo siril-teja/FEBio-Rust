@@ -12,6 +12,19 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.5.3] - 2026-12-12
+
+### Documentation
+- ROADMAP Phase 7, "Licences and provenance". The commercial-use requirement covers the standalone Rust release; the C++ host, MKL and the Finley models are a reference and a benchmark only. Items:
+  - 7.1 pins and licence tracking (done);
+  - 7.2 Numerical Recipes removal (done);
+  - 7.3 moving the Finley models to a private repository, and 7.5 purging them from history (both deferred);
+  - 7.4 our own MIT spine models for public CI;
+  - 7.6 keeping the licence table current.
+- The rule that new numerical code goes into the Rust core, so that the C++ host stays an independent reference.
+- `Licence.md`: states the same scope, and corrects the CC BY-NC terms (non-commercial hosting is allowed).
+- With #73 (3.5.2), the C++ reference results changed only at round-off level, with identical iteration counts on every regression model. The largest change was `hex8_joint_lagmult`, PARDISO vs Rust 5.6e-12 → 2.1e-10.
+
 ## [3.5.2] - 2026-12-12
 
 ### Fixed

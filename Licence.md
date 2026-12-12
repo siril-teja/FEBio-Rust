@@ -1,6 +1,6 @@
 # Licences
 
-Licences, permissions and uses of this repository and of everything it builds on. The goal: everything that ships, or that a commercial user needs, permits commercial use. Every dependency is pinned to an exact version so that builds can be traced.
+Licences, permissions and uses of this repository and of everything it builds on. **Scope:** commercial use is required of the standalone Rust release (`febio-rs`, the Python module) and of everything compiled into it. The C++ host (`febio4`), MKL and the Finley models are a reference and a benchmark only: never shipped, and only required to be lawful to host in this public repository. The goal: everything that ships, or that a commercial user needs, permits commercial use. Every dependency is pinned to an exact version so that builds can be traced.
 
 The Rust crate table at the end is generated. `python3 ci/licenses.py` regenerates it, and CI (`--check`) fails in three cases:
 - the table is stale;
@@ -22,7 +22,7 @@ The Rust crate table at the end is generated. `python3 ci/licenses.py` regenerat
 
 | item | where it is used | licence terms | replacement | status |
 |---|---|---|---|---|
-| Finley et al. 2018 lumbar spine models (`models/finley2018`, 176 MB, from SimTK `febiolumbar`) | validation models in tests and CI: `rust/febio_core/tests/read.rs`, `rust/bench/finley/*`, `rust-solver-ci.yml`; benchmarks | CC BY-NC 3.0: attribution required, non-commercial use only; the licence covers redistribution as well as use | No equivalent openly licensed set of spine models is known. Options: (a) stop redistributing them and download them from SimTK at test time, by checksum, for non-commercial validation only; CI and the tests would use our own MIT spine models (e.g. a generated L4–L5 FSU); (b) keep them, labelled non-commercial and excluded from any commercial distribution. The engine and the generated models stay MIT in both cases. | (b): kept for benchmarking and validation only; release archives never contain them |
+| Finley et al. 2018 lumbar spine models (`models/finley2018`, 176 MB, from SimTK `febiolumbar`) | validation models in tests and CI: `rust/febio_core/tests/read.rs`, `rust/bench/finley/*`, `rust-solver-ci.yml`; benchmarks | CC BY-NC 3.0: attribution required; use, adaptation and redistribution allowed for non-commercial purposes only. Hosting them, with attribution, in this public non-commercial repository complies; a commercial distribution of the repository must leave them out (ROADMAP 7.3–7.5) | No equivalent openly licensed set of spine models is known. Options: (a) stop redistributing them and download them from SimTK at test time, by checksum, for non-commercial validation only; CI and the tests would use our own MIT spine models (e.g. a generated L4–L5 FSU); (b) keep them, labelled non-commercial and excluded from any commercial distribution. The engine and the generated models stay MIT in both cases. | (b): kept for benchmarking and validation only; release archives never contain them |
 | pardiso-project (Panua) solver: `USE_PDL` in `FindDependencies.cmake` | optional C++ build, off by default; no CI job or release uses it | free for academic use only; commercial use needs a paid licence from Panua | MKL PARDISO (the CI reference) or the Rust solver (the default) | not built; keep off |
 
 ## Resolved
