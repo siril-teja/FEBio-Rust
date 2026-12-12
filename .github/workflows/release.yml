@@ -1,0 +1,101 @@
+name: Release
+
+# One GitHub Release per version: every merge into main bumps VERSION (PR policy), and this
+# workflow tags the merge commit vX.Y.Z and publishes a release with that version's
+# CHANGELOG section, prebuilt febio-rs binaries and SHA-256 checksums. Pull requests that
+# change this workflow or install.sh build the assets without publishing.
+on:
+  push:
+    branches: ['main']
+  pull_request:
+    branches: ['main']
+    paths: ['.github/workflows/release.yml', 'install.sh', 'ci/dist/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: febio-rs ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # ubuntu-22.04: glibc 2.35, so the binary runs on most current Linux systems
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build
+        working-directory: rust/febio_core
+        run: cargo build --release --locked --bin febio-rs
+      - name: Package
+        run: bash ci/dist/package.sh "${{ matrix.target }}" rust/febio_core/target/release/febio-rs dist
+      - name: Smoke test
+        run: |
+          tar -xzf dist/febio-rs-*-${{ matrix.target }}.tar.gz -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP"/febio-rs-*/bin/febio-rs -version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: febio-rs-${{ matrix.target }}
+          path: dist/*
+
+  publish:
+    name: Tag and publish
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Version, notes and source archive
+        run: |
+          v=$(tr -d ' \n' < VERSION)
+          echo "V=$v" >> "$GITHUB_ENV"
+          python3 ci/dist/notes.py "$v" > "$RUNNER_TEMP/notes.md"
+          git archive --format=tar.gz --prefix="FEBio-Rust-$v/" -o "dist/FEBio-Rust-$v-source.tar.gz" HEAD
+          (cd dist && sha256sum FEBio-Rust-*-source.tar.gz febio-rs-*.tar.gz > SHA256SUMS && cat SHA256SUMS)
+      - name: Tag and release (once per version)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$V"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "release $tag exists: nothing to do"; exit 0
+          fi
+          if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            git tag "$tag" "$GITHUB_SHA" && git push -q origin "$tag"
+          fi
+          gh release create "$tag" dist/* --title "FEBio-Rust $V" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag --latest
+
+  verify:
+    name: Install the release (${{ matrix.os }})
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installer, latest release (prebuilt binary)
+        run: |
+          v=$(tr -d ' \n' < VERSION)
+          bash install.sh --prefix "$RUNNER_TEMP/latest"
+          test "$("$RUNNER_TEMP/latest/bin/febio-rs" -version)" = "febio-rs $v"
+          bash install.sh "$v" --prefix "$RUNNER_TEMP/pinned"
+          test "$("$RUNNER_TEMP/pinned/bin/febio-rs" -version)" = "febio-rs $v"

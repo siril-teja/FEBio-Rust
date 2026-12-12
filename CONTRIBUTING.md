@@ -1,28 +1,30 @@
-# Contribution Guidelines
+# Contributing
 
-## Reporting issues
+## Issues
 
-- **Search for existing issues.** Please check to see if someone else has reported the same issue.
-- **Share as much information as possible.** Include operating system and version, browser and version. Also, include steps to reproduce the bug.
+Search the existing issues first. For a bug, include the version (`febio-rs -version` or `VERSION`), the engine (Rust core or `febio4`, linear solver, thread count), the operating system, and a model that reproduces it (a small `.feb`, or the steps to build one), with the log.
 
-## Project Setup
-Refer to the [README](README.md).
+## Setup
 
-## Code Style
+Install from a clone ([README, Installation](README.md#installation)); for the C++ reference see [BUILD.md](BUILD.md). Tests:
 
-### Variable Naming
-Not all current code follows the conventions below but these will be followed for future developments. 
-- Maximize the use  of semantic and descriptive variables names (e.g. `faceIndices` not `fcInd` or `fi`). Avoid abbreviations except in cases of industry wide usage. In some cases non-descriptive and short variable names are acceptable for instance vertices (points), faces, edges, colors and logic arrays may be denoted `V`, `F`, `E`, `C`, `L`. Furthermore, if a mathematrical symbol or letter is commonly used for some entity it may be acceptable to use short names e.g. coordinates may be referred to as `X`, `Y` and `Z` and image coordinates of indices may be referred to as `I`, `J` and `K`. 
-
-## Testing
-Proving example files as well as a description of the expected outcomes. This can be in the form of a log file or data file that contain partial solution data. 
+```sh
+(cd rust/febio_rs_solver && cargo test --release)
+(cd rust/febio_core && FINLEY_FEB_DIR=$PWD/../../models/finley2018 cargo test --release)
+python3 -m unittest discover -s python/tests      # FEBIO4=... for the febio4 tests
+```
 
 ## Pull requests
-- Try not to pollute your pull request with unintended changes – keep them simple and small. If possible, squash your commits.
-- Try to share how your code has been tested before submitting a pull request.
-- If your PR resolves an issue, include **closes #ISSUE_NUMBER** in your commit message (or a [synonym](https://help.github.com/articles/closing-issues-via-commit-messages)).
-- Review
-    - If your PR is ready for review, another contributor will be assigned to review your PR
-    - The reviewer will accept or comment on the PR. 
-    - If needed address the comments left by the reviewer. Once you're ready to continue the review, ping the reviewer in a comment.
-    - Once accepted your code will be merged to `master`
+
+- **One change per pull request** into `main`, squash-merged, small enough to review.
+- **Title and commits:** [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) (`feat:`, `fix:`, `perf:`, `docs:`, ...; `!` for breaking changes).
+- **Version:** bump `VERSION` (`feat` → minor, `!` → major, otherwise patch), the version in `rust/febio_rs_solver/Cargo.toml` and the `Cargo.lock` files, and add a `CHANGELOG.md` entry. The PR policy check enforces this.
+- **Release:** merging publishes the version (tag, GitHub Release, binaries); nothing to do by hand.
+- **Results:** a change that can affect results must keep the CI gates green (PARDISO vs Rust regression, spine smoke test, determinism). Report the spine quantities of interest (range of motion, intradiscal pressure, facet force) next to any speed or memory figures.
+- **Determinism:** results must not depend on the thread count or on scheduling.
+- **Files:** inputs, logs and results committed to the repository are text (no binary archives or plot files).
+
+## Code style
+
+- Rust: `cargo fmt`; `cargo clippy` with no correctness or suspicious lints.
+- C++: follow the surrounding code. Descriptive names; short mathematical names (`F`, `J`, `X`) where they are the standard symbol.
