@@ -225,7 +225,10 @@ impl Solver {
                 fallback,
                 ..
             } => vec![
-                ("matrix", vb!(rowptr) + vb!(colidx) + vb!(vorder) + vb!(vals)),
+                (
+                    "matrix",
+                    vb!(rowptr) + vb!(colidx) + vb!(vorder) + vb!(vals),
+                ),
                 (
                     "symbolic",
                     sym.memory()

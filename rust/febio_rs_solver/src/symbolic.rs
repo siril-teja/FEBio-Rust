@@ -554,7 +554,8 @@ pub fn analyze_with_hint(
     }
     let mut apos = amap_ptr.clone();
     let mut amap = vec![(0u32, 0u32); amap_ptr[ns]];
-    let narrow = |v: usize| u32::try_from(v).map_err(|_| "matrix too large (u32 index)".to_string());
+    let narrow =
+        |v: usize| u32::try_from(v).map_err(|_| "matrix too large (u32 index)".to_string());
     // per-supernode local row lookup: rows inside the supernode are direct, others by binary search
     for j in 0..n {
         for t in a.colptr[j]..a.colptr[j + 1] {
