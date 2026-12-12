@@ -242,3 +242,62 @@ fn vtk_plot_with_stride() {
         .all(|&x| (x - szz[0]).abs() < 1e-5 * szz[0].abs()));
     assert!(szz[0] > 0.0);
 }
+
+/// contact surfaces in the VTK output (ROADMAP 6.5): their own grid per state
+#[test]
+fn vtk_contact_surfaces() {
+    let txt = include_str!("data/blocks_contact.feb");
+    let m = read_str(txt).unwrap();
+    let mut files = Vec::new();
+    for threads in [1, 3] {
+        let dir =
+            std::env::temp_dir().join(format!("febio_rs_vtkc_{}_{threads}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = StaticSolver::new(&m, threads).unwrap();
+        s.output = Some(Box::new(
+            Output::new(&m, Some(&dir.join("b.vtk")), None).unwrap(),
+        ));
+        s.solve().unwrap();
+        let series = std::fs::read_to_string(dir.join("b.surface.vtk.series")).unwrap();
+        // one surface file per state, like the solid files
+        let solid = std::fs::read_to_string(dir.join("b.vtk.series")).unwrap();
+        let n = solid.matches("\"name\"").count();
+        assert!(n >= 3);
+        assert_eq!(series.matches("\"name\"").count(), n);
+        files.push(std::fs::read_to_string(dir.join(format!("b.surface.{}.vtk", n - 1))).unwrap());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+    assert_eq!(
+        files[0], files[1],
+        "surface output depends on the thread count"
+    );
+    let v = &files[0];
+    // both surfaces' facets, with all four variables
+    let nf: usize = ["lower_top", "upper_bottom"]
+        .iter()
+        .map(|n| m.surfaces[*n].len())
+        .sum();
+    assert!(v.contains(&format!("\nCELL_DATA {nf}\n")));
+    for a in [
+        "SCALARS surface_id int",
+        "SCALARS contact_gap float",
+        "SCALARS contact_pressure float",
+        "VECTORS contact_traction float",
+        "VECTORS contact_force float",
+        "VECTORS displacement float",
+    ] {
+        assert!(v.contains(a), "{a}");
+    }
+    // the blocks are pressed together: some facet carries pressure
+    let lines: Vec<&str> = v.lines().collect();
+    let i = lines
+        .iter()
+        .position(|l| l.starts_with("SCALARS contact_pressure"))
+        .unwrap()
+        + 2;
+    let pmax = lines[i..i + nf]
+        .iter()
+        .map(|l| l.parse::<f64>().unwrap())
+        .fold(0.0, f64::max);
+    assert!(pmax > 0.0);
+}

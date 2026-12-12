@@ -75,7 +75,8 @@ It reads the same `.feb` files and writes FEBio's log and plot files. It needs o
 ```sh
 cd rust/febio_core && cargo build --release --bin febio-rs
 ./target/release/febio-rs -i model.feb -threads 8     # model.log + model.xplt (FEBio Studio)
-./target/release/febio-rs -i model.feb -plot-format vtk   # ASCII model.N.vtk + model.vtk.series (ParaView)
+./target/release/febio-rs -i model.feb -plot-format vtk   # ASCII model.N.vtk + model.vtk.series (ParaView);
+                                                          # contact surfaces in model.surface.N.vtk
 ./target/release/febio-rs -i model.feb -plot-format none  # text log only (batch runs)
 ./target/release/febio-rs -i model.feb -qoi none          # no QoI record (default: model.qoi.csv)
 ```

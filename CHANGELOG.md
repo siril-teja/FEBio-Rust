@@ -12,6 +12,11 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.5.0] - 2026-12-12
+
+### Added
+- **Contact surfaces in the VTK output** (ROADMAP 6.5): with `<var type="contact gap|contact pressure|contact traction|contact force">` in the plot file, VTK runs also write `<stem>.surface.N.vtk` per state (ParaView series `<stem>.surface.vtk.series`). Each holds only the contact facets, with displacement, `surface_id`, gap, pressure, traction (per facet) and the surface's total contact force. On Finley 59F L1–L5 the values equal the `.xplt` face data to float32, at 0.37 MB per state.
+
 ## [3.4.1] - 2026-12-12
 
 ### Documentation
