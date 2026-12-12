@@ -79,6 +79,8 @@ The CMake script will do its best to automatically locate these packages, but if
 
 If CMake is unable to locate MKL automatically, the `USE_MKL` option will be automatically turned off. A simple mechanism is provided for you to help the script to locate your MKL installtion. A variable called `MKLROOT` will have appeared in the CMake GUI. Enter the path to the _mkl_ directory of your Intel oneAPI installation as the value for the variable, then run the configuration step again. If you've correctly entered the path, it should find the necessary components of MKL. At this point you will need to manually turn the `USE_MKL` option back on.
 
+**MKL from PyPI (Linux).** `pip install "mkl-devel==2024.2.*"` installs only shared libraries (`libmkl_core.so.2`, …). CMake finds them directly: set `MKL_INC` to the environment's `include` directory, `MKL_LIB_DIR` to its `lib` directory and `MKL_OMP_LIB` to its `libiomp5.so`. `ci/rust/setup-mkl.sh` does this and prints the CMake arguments. Pin 2024.2: MKL 2025 removed `mkl_dcsrtrsv`, which NumCore uses.
+
 ### Manually Locating Other Packages
 
 If CMake is unable to find any of the other third party packages on your system, it will automatically disable the corresponding build option. It will also make visible the fields for the include and library paths for the missing packages. In order to build with any of these options, you will need to manually edit the include and library paths for the required packages. The include path for a given package should point to the directory containing that package's header files, and the library path should point to the library file. Once you have updated the paths for the required packages, you then need to manually toggle the option back on.
