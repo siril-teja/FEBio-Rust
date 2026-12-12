@@ -1,10 +1,11 @@
 //! Solve a .feb model with the Rust static solver (ROADMAP 4.1a).
 //!
-//! usage: solve FILE.feb [OUT] [--threads N] [--log]
+//! usage: solve FILE.feb [OUT] [--threads N] [--log] [--plot FILE.xplt] [--logfile FILE.log]
 //!
 //! Prints one line per converged step (time, iterations, reformations, residual
 //! evaluations, retries); with OUT, writes the final nodal displacements
-//! (`id ux uy uz`, 17 significant digits).
+//! (`id ux uy uz`, 17 significant digits). `--plot` / `--logfile` write FEBio's plot file
+//! (`<plotfile>` variables) and the log file's data records (`<logfile>`).
 use febio_core::solver::StaticSolver;
 use std::io::Write;
 
@@ -12,6 +13,7 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let mut pos = Vec::new();
     let (mut threads, mut log) = (1usize, false);
+    let (mut plot, mut logfile) = (None::<String>, None::<String>);
     let mut i = 1;
     while i < a.len() {
         match a[i].as_str() {
@@ -20,6 +22,14 @@ fn main() {
                 i += 1;
             }
             "--log" => log = true,
+            "--plot" => {
+                plot = Some(a[i + 1].clone());
+                i += 1;
+            }
+            "--logfile" => {
+                logfile = Some(a[i + 1].clone());
+                i += 1;
+            }
             s => pos.push(s.to_string()),
         }
         i += 1;
@@ -28,6 +38,15 @@ fn main() {
     let t0 = std::time::Instant::now();
     let mut s = StaticSolver::new(&m, threads).unwrap_or_else(|e| panic!("{e}"));
     s.log = log;
+    if plot.is_some() || logfile.is_some() {
+        let o = febio_core::output::Output::new(
+            &m,
+            plot.as_deref().map(std::path::Path::new),
+            logfile.as_deref().map(std::path::Path::new),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        s.output = Some(Box::new(o));
+    }
     let r = s.solve();
     for st in &s.steps {
         println!(

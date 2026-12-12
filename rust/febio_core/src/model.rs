@@ -171,8 +171,14 @@ pub struct Model {
     pub blocks: Vec<ElementBlock>,
     /// named node sets: 0-based node indices
     pub node_sets: BTreeMap<String, Vec<usize>>,
+    /// node set names in file order (a named `<Nodes>` section is a node set too)
+    pub node_set_order: Vec<String>,
     /// named surfaces: facets (type and 0-based node indices)
     pub surfaces: BTreeMap<String, Vec<(ElemType, Vec<usize>)>>,
+    /// surface names in file order
+    pub surface_order: Vec<String>,
+    /// 4.0 `<MeshDomains>`: domain (part) names in file order
+    pub mesh_domains: Vec<String>,
     /// discrete sets (springs), in file order: name and pairs of 0-based node indices.
     /// Names need not be unique; FEBio resolves a name to the first set (see
     /// [`Model::discrete_set`]).
@@ -189,6 +195,25 @@ pub struct Model {
 }
 
 impl Model {
+    /// element blocks in FEBio's domain order: the `<MeshDomains>` order (4.0), then the
+    /// remaining blocks in file order
+    pub fn domain_order(&self) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::with_capacity(self.blocks.len());
+        for d in &self.mesh_domains {
+            for (i, b) in self.blocks.iter().enumerate() {
+                if b.name.as_deref() == Some(d.as_str()) && !out.contains(&i) {
+                    out.push(i);
+                }
+            }
+        }
+        for i in 0..self.blocks.len() {
+            if !out.contains(&i) {
+                out.push(i);
+            }
+        }
+        out
+    }
+
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }

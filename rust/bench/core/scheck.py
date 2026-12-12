@@ -13,6 +13,10 @@ fixed, the cap loaded with forces and moments (springs and pressure act on its n
 Contact cases (4.1c): ccheck.py's two-block models (sliding-elastic, sliding2,
 node-on-facet; hex8 and tet10; penalty and augmented Lagrangian).
 
+Output (4.9): every model also writes a plot file with all plot variables the Rust core
+supports (and, with rigid bodies, a rigid_body_data log record); FEBio's and the Rust
+core's .xplt and log data records are compared with xplt_compare.py.
+
 usage: scheck.py --febio PATH/febio4 --workdir DIR [--n 4] [--threads 1]
 """
 import argparse
@@ -155,9 +159,26 @@ def model(n, elem="hex8", auto=False, steps=10, pressure=True, springs=True, sym
       '<points><pt>0,0.15</pt><pt>0.35,0.15</pt><pt>0.7,0.3</pt></points></load_controller>'
       '<load_controller id="3" type="loadcurve"><interpolate>LINEAR</interpolate><extend>EXTRAPOLATE</extend>'
       '<points><pt>-1,-0.5</pt><pt>0,0</pt><pt>0.2,0.06</pt><pt>1,0.8</pt></points></load_controller></LoadData>')
-    w('<Output><logfile><node_data data="ux;uy;uz" file="u.txt"/></logfile></Output>')
+    rb = ('<rigid_body_data data="' + ";".join(RIGID_LOG) + '"/>') if rigid else ""
+    w(f'<Output><logfile><node_data data="ux;uy;uz" file="u.txt"/>{rb}</logfile></Output>')
     w('</febio_spec>')
     return "\n".join(L) + "\n"
+
+
+PLOT_VARS = ["displacement", "reaction forces", "stress", "relative volume", "Euler angle",
+             "rigid force", "rigid torque", "contact force", "contact gap", "contact pressure",
+             "contact traction"]
+RIGID_LOG = ["x", "y", "z", "qx", "qy", "qz", "qw", "Fx", "Fy", "Fz", "Mx", "My", "Mz", "vx", "vy",
+             "vz", "ax", "ay", "az", "omx", "omy", "omz", "alx", "aly", "alz", "thx", "thy", "thz",
+             "R11", "R23", "R31", "EulerX", "EulerY", "EulerZ"]
+
+
+def with_plot(text):
+    """add a <plotfile> with PLOT_VARS to a model"""
+    plot = '<plotfile type="febio">' + "".join(f'<var type="{v}"/>' for v in PLOT_VARS) + "</plotfile>"
+    if "<Output>" in text:
+        return text.replace("<Output>", "<Output>" + plot, 1)
+    return text.replace("</febio_spec>", f"<Output>{plot}</Output></febio_spec>")
 
 
 def febio_run(febio, path, threads):
@@ -223,7 +244,9 @@ def main():
         if aug:
             text = text.replace("<laugon>PENALTY</laugon>", "<laugon>AUGLAG</laugon>")
         contact.append((f"{kind}_{elem}{'_aug' if aug else ''}", text))
-    cases = [(name, model(a.n, **kw)) for name, kw in cases] + contact
+    cases = [(name, with_plot(model(a.n, **kw))) for name, kw in cases] + \
+        [(name, with_plot(text)) for name, text in contact]
+    import xplt_compare
     ok = True
     for name, text in cases:
         d = os.path.join(a.workdir, name)
@@ -232,7 +255,11 @@ def main():
         open(path, "w").write(text)
         fsteps, fu, ffail = febio_run(febio, path, a.threads)
         out = os.path.join(d, "rust_u.txt")
-        r = subprocess.run([exe, path, out, "--threads", str(a.threads)], capture_output=True, text=True)
+        rd = os.path.join(d, "rust")
+        os.makedirs(rd, exist_ok=True)
+        rplot, rlog = os.path.join(rd, name + ".xplt"), os.path.join(rd, name + ".log")
+        r = subprocess.run([exe, path, out, "--threads", str(a.threads), "--plot", rplot, "--logfile", rlog],
+                           capture_output=True, text=True)
         if r.returncode != 0 or ffail is not None:
             # both may give up (max retries) at the same time
             m = re.search(r"failed to converge at time ([-0-9.eE+]+)", r.stderr)
@@ -255,6 +282,14 @@ def main():
         if not same_t:
             print("   febio t", [round(p[0], 6) for p in fsteps], "\n   rust t ", [round(q[0], 6) for q in rsteps])
         ok &= du < 1e-6 and same_t and same_i
+        if same_t:
+            report = []
+            same_plot = xplt_compare.compare(path[:-4] + ".xplt", rplot, 1e-5, report.append)
+            same_log = xplt_compare.compare_logs(path[:-4] + ".log", rlog, 1e-5, report.append)
+            print(f"   plot file {'=' if same_plot else '!='}; log records {'=' if same_log else '!='}")
+            if not (same_plot and same_log):
+                print("\n".join("   " + x for x in report))
+            ok &= same_plot and same_log
     print("PASS" if ok else "FAIL")
     sys.exit(0 if ok else 1)
 

@@ -117,6 +117,11 @@ fn edges(n: usize, k: usize) -> (usize, usize) {
 }
 
 impl NodeSurface {
+    /// local (surface) node indices of facet f
+    pub fn local_nodes(&self, f: usize) -> &[usize] {
+        &self.lnode[f]
+    }
+
     pub fn new(name: &str, facets: &[(ElemType, Vec<usize>)]) -> Result<NodeSurface, String> {
         let kind = facets
             .first()

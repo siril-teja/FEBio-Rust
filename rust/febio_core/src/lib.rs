@@ -40,6 +40,7 @@ pub mod loadcurve;
 pub mod material;
 pub mod model;
 pub mod node_facet;
+pub mod output;
 pub mod rigid;
 pub mod solver;
 pub mod spring;
