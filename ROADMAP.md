@@ -22,7 +22,7 @@ Completing every item below should reach these targets.
 - **Every speed item comes with benchmark numbers** and leaves the output unchanged.
 - **Until the Rust core is complete, C++ FEBio is the reference:** every Rust-core item must match it.
 
-Status: ✅ done · 🔄 in progress · ⬜ planned
+Status: ✅ done · 🟡 partly done · 🔄 in progress · ⬜ planned · ➖ closed (measured, not worth doing)
 
 ## Phase 1 — Fast linear solver and reproducible runs (done)
 
@@ -54,12 +54,12 @@ Status: ✅ done · 🔄 in progress · ⬜ planned
 
 | # | Item | Status |
 |---|---|---|
-| 3.1 | Cheaper restart snapshot per time step | ⬜ |
+| 3.1 | Cheaper restart snapshot per time step (measured: 2.2% of wall on Finley 49F at 4 threads; the snapshot buffer is already reused; superseded by the Rust core, which keeps no serialized snapshot) | ➖ |
 | 3.2 | Reuse the stiffness sparsity pattern across time steps | ✅ #28 |
-| 3.3 | Type-tag material point lookup (no `dynamic_cast`) | ⬜ |
+| 3.3 | Type-tag material point lookup (no `dynamic_cast`) (measured: 0.64% of CPU on Finley 49F; superseded by the Rust core) | ➖ |
 | 3.4 | Deterministic parallel contact | ✅ |
 | 3.5 | Deterministic parallel springs, rigid bodies and surface loads | ✅ |
-| 3.6 | Faster contact search (spatial index) | ⬜ |
+| 3.6 | Faster contact search (spatial index) (measured: the octree search is 0.13% of CPU in the C++ host and 0.7% of wall in the Rust core on Finley 49F) | ➖ |
 | 3.7 | Parallel triangular solve | ✅ #22 |
 | 3.8 | Top-of-tree parallel factorization | ✅ #23 |
 | 3.9 | Portable release builds (runtime CPU dispatch) | ✅ |
@@ -94,7 +94,7 @@ Status: ✅ done · 🔄 in progress · ⬜ planned
 
 | # | Item | Status |
 |---|---|---|
-| 5.1 | SIMD and batched element kernels (Rust solver: deterministic parallel element loops, fused stress–tangent, cached reference gradients, flat kernels ✅; explicit SIMD across elements open — libm `exp`/`powf` must stay bit-identical) | 🟡 |
+| 5.1 | SIMD and batched element kernels (deterministic parallel element loops, fused stress–tangent, cached reference gradients, flat kernels ✅. Explicit SIMD across elements closed: on Finley 59F at 4 threads, element stress/tangent/residual kernels are about 8% of CPU, `exp`/`log` 0.3%, and the linear solver about 70%, so the gain is a few % at most while bit-identical libm results would need scalar fallbacks. Re-check on the 32-core profile in 5.5.) | ➖ |
 | 5.2 | NUMA-aware memory and thread placement | ⬜ |
 | 5.3 | Parallel load cases and parameter sweeps from Python | ✅ |
 | 5.4 | Rust core becomes the default; C++ kept as reference only (`febio-rs` executable; `febio_rs.run` uses the core, falls back to `febio4`) | ✅ |

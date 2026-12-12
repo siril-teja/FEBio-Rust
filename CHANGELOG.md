@@ -12,6 +12,16 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [2.0.1] - 2026-12-12
+
+### Documentation
+- Closed items measured as not worth doing (new ➖ status in the ROADMAP):
+  - 3.1 restart snapshot: 2.2% of wall on Finley 49F (4 threads); the buffer is already reused.
+  - 3.3 `dynamic_cast` material-point lookup: 0.64% of CPU.
+  - 3.6 contact search: 0.13% of CPU in the C++ host, 0.7% of wall in the Rust core (both already use an octree).
+  - 5.1 explicit SIMD across elements: element kernels are about 8% of CPU on Finley 59F (linear solver about 70%, `exp`/`log` 0.3%). To be re-checked on the 32-core profile (5.5).
+  - OPEN_ITEMS P7, P8 and the P13 residual gap (about 1.5% of the run).
+
 ## [2.0.0] - 2026-12-12
 
 ### Changed (breaking)
