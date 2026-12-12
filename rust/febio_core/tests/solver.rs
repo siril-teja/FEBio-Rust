@@ -52,14 +52,21 @@ fn controls_and_determinism() {
             s.steps.iter().map(|x| x.iterations).collect::<Vec<_>>(),
         )
     };
-    let (a, b) = (run(1), run(3));
-    assert_eq!(a.1, b.1);
-    assert!(a
-        .0
-        .iter()
-        .flatten()
-        .zip(b.0.iter().flatten())
-        .all(|(x, y)| x.to_bits() == y.to_bits()));
+    // bitwise equal for every thread count and run (the LU task graph once ran a
+    // supernode twice now and then, at 4 threads about one factorization in 40)
+    let a = run(1);
+    for n in [2, 3, 4, 8] {
+        for _ in 0..10 {
+            let b = run(n);
+            assert_eq!(a.1, b.1);
+            assert!(a
+                .0
+                .iter()
+                .flatten()
+                .zip(b.0.iter().flatten())
+                .all(|(x, y)| x.to_bits() == y.to_bits()));
+        }
+    }
     // unsupported controls are refused
     let bad = read_str(&txt.replace(
         "<analysis>STATIC</analysis>",
