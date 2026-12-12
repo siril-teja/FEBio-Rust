@@ -748,6 +748,17 @@ impl<'a> StaticSolver<'a> {
                 return Err(format!("<{sec}> is not supported by the solver yet"));
             }
         }
+        // every element block, deformable or rigid, must be of a type the core integrates
+        // (shells, beams and higher-order solids are refused rather than skipped)
+        for b in &m.blocks {
+            if !crate::element::supported(&b.kind) {
+                return Err(format!(
+                    "element type {:?} (block {}) is not supported yet",
+                    b.kind,
+                    b.name.as_deref().unwrap_or("?")
+                ));
+            }
+        }
         let ctrl = Control::from_model(m)?;
         let lcs = LoadCurves::from_model(m)?;
         let rigid = RigidSystem::from_model(m)?;
