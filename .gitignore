@@ -453,3 +453,6 @@ febio*-sdk
 
 TestSuite
 *.gz
+
+# reference logs of the published Finley et al. (2018) models (text, kept in the repo)
+!models/finley2018/**/*.log

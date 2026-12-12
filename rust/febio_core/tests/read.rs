@@ -1,5 +1,5 @@
 //! .feb reader tests: small 2.5 and 4.0 models, and (when FINLEY_FEB_DIR points to the
-//! unpacked Finley et al. 2018 models) every model against the counts in its FEBio log.
+//! Finley et al. 2018 models, models/finley2018) every model against the counts in its FEBio log.
 use febio_core::{read_file, read_str, ElemType};
 
 const SPEC25: &str = r#"<?xml version="1.0" encoding="ISO-8859-1"?>
@@ -100,8 +100,18 @@ fn finley_models_match_febio_logs() {
         return;
     };
     let mut checked = 0;
+    // the directory and its subdirectories (models/finley2018/{49F,59F})
+    let mut files = Vec::new();
     for e in std::fs::read_dir(&dir).unwrap() {
         let p = e.unwrap().path();
+        if p.is_dir() {
+            files.extend(std::fs::read_dir(&p).unwrap().map(|e| e.unwrap().path()));
+        } else {
+            files.push(p);
+        }
+    }
+    files.sort();
+    for p in files {
         if p.extension().and_then(|s| s.to_str()) != Some("feb") {
             continue;
         }

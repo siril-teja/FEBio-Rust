@@ -61,10 +61,9 @@ jobs:
         if: github.event_name != 'push'
         working-directory: rust/febio_core
         run: |
-          python3 -c "import sys; sys.path.insert(0, '../bench/finley'); import run_finley as F; F.unpack('$RUNNER_TEMP/finley')"
           cargo fmt --check
           cargo clippy --release --all-targets -- -D clippy::correctness -D clippy::suspicious
-          FINLEY_FEB_DIR="$RUNNER_TEMP/finley/src" cargo test --release
+          FINLEY_FEB_DIR="$GITHUB_WORKSPACE/models/finley2018" cargo test --release
       - uses: actions/setup-python@v5
         if: github.event_name != 'push'
         with:

@@ -33,8 +33,8 @@ def main():
     ap.add_argument("--repeat", action="store_true")
     ap.add_argument("--md", default=None)
     a = ap.parse_args()
-    if not F.ZIPS:
-        sys.exit("no models/finley2018/*.zip found")
+    if not F.SRC:
+        sys.exit("no models/finley2018/*F/*.feb found")
     os.makedirs(a.workdir, exist_ok=True)
     src = F.unpack(a.workdir)
     feb = F.prepare(src, a.workdir, a.model)
