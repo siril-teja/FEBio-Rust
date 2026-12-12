@@ -64,6 +64,12 @@ class TestRun(unittest.TestCase):
             self.assertEqual([len(r.plot(last_only=False).states) for r in par], [2, 3])
             for a, b in zip(par, seq):
                 self.assertEqual(a.plot(last_only=False).states, b.plot(last_only=False).states)
+            # febio4's own peak memory; jobs=None plans from case 0 and memory
+            self.assertGreater(par[0].summary()["peak_rss_mb"], 1.0)
+            auto = fr.sweep(feb, cases, os.path.join(d, "auto"), threads=1, engine="febio")
+            self.assertGreaterEqual(fr.sweep.jobs_used, 1)
+            self.assertEqual([r.plot(last_only=False).states for r in auto],
+                             [r.plot(last_only=False).states for r in seq])
 
     def test_failure_is_reported(self):
         with tempfile.TemporaryDirectory() as d:
@@ -154,6 +160,23 @@ class TestCore(unittest.TestCase):
             rs = fr.sweep(feb, [{}], os.path.join(d, "s"), engine="core")
             self.assertEqual(glob.glob(os.path.join(d, "s", "case_0", "*.xplt")), [])
             self.assertTrue(os.path.exists(rs[0].log_path))
+
+    def test_memory_report(self):
+        from febio_rs import mem
+        from febio_rs.sweep import per_run_mb
+        with tempfile.TemporaryDirectory() as d:
+            feb = make_model(d)
+            r = core.solve(feb, workdir=d, plot=False, check=True)
+            s = r.summary()
+            self.assertGreater(s["solver_mb"], 0.0)
+            self.assertEqual(set(r.memory) >= {"pattern", "lin: factor"}, True)
+            self.assertGreater(s["peak_rss_mb"], 1.0)
+            self.assertGreater(per_run_mb(r), 0.0)
+            self.assertGreater(mem.available_mb(), 0.0)
+            rs = fr.sweep(feb, [{}, {}, {}], os.path.join(d, "s"), engine="core")
+            self.assertTrue(all(x.ok for x in rs))
+            self.assertGreaterEqual(fr.sweep.jobs_used, 1)
+            self.assertTrue((rs[0].u == rs[2].u).all())
 
     def test_qoi_record(self):
         import hashlib

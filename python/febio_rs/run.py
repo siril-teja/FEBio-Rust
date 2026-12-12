@@ -5,6 +5,7 @@ import subprocess
 import time
 
 from . import log as _log
+from . import mem as _mem
 from . import qoi as _qoi
 from .qoi import write_record as _write_record
 from .xplt import read_xplt
@@ -25,7 +26,7 @@ def find_febio(febio=None):
 class Result:
     """Outcome of one run. Files are read lazily."""
 
-    def __init__(self, feb, returncode, wall, stdout, stderr):
+    def __init__(self, feb, returncode, wall, stdout, stderr, peak_rss_mb=None):
         self.feb = feb
         stem = os.path.splitext(feb)[0]
         self.log_path = stem + ".log"
@@ -34,6 +35,8 @@ class Result:
         self.wall = wall
         self.stdout = stdout
         self.stderr = stderr
+        #: peak resident memory of the febio4 process (MB; None where unknown)
+        self.peak_rss_mb = peak_rss_mb
         self._log = None
 
     @property
@@ -51,8 +54,9 @@ class Result:
         return _log.NORMAL in self.log
 
     def summary(self):
-        """Termination, iteration counts and timings (see febio_rs.log.summary)."""
-        return dict(_log.summary(self.log), wall=self.wall)
+        """Termination, iteration counts and timings (see febio_rs.log.summary), wall time
+        and peak_rss_mb (peak resident memory of the febio4 process)."""
+        return dict(_log.summary(self.log), wall=self.wall, peak_rss_mb=self.peak_rss_mb)
 
     def data(self):
         """Data blocks written to the log (see febio_rs.log.data)."""
@@ -148,8 +152,8 @@ def _run_febio(feb, febio, solver, threads, deterministic, config, workdir, time
     if threads:
         env.update(OMP_NUM_THREADS=str(threads), MKL_NUM_THREADS=str(threads))
     t0 = time.time()
-    p = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
-    r = Result(feb, p.returncode, time.time() - t0, p.stdout, p.stderr)
+    p, peak = _mem.run_measured(args, cwd, env, timeout)
+    r = Result(feb, p.returncode, time.time() - t0, p.stdout, p.stderr, peak)
     if check and not r.ok:
         raise RuntimeError(f"febio4 did not terminate normally on {feb}: {p.stderr[-500:]}")
     return r

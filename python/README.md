@@ -24,7 +24,10 @@ Parameter sweeps and load cases run side by side, e.g. 8 runs × 4 threads on 32
 cases = fr.grid({"Material/material[@name='nucleus']/c1": [0.05, 0.1, 0.2],
                  "Control/time_steps": [50, 100]})
 results = fr.sweep("model.feb", cases, "runs", threads=4, jobs=8)   # Results in case order
+results = fr.sweep("model.feb", cases, "runs", threads=4)           # jobs from cores and memory
 ```
+
+- **Memory planning:** with `jobs=None` (default) case 0 runs alone, then the rest run `min(cores // threads, mem_fraction × available memory / case 0's peak)` at a time (`mem_fraction=0.8`; `fr.sweep.jobs_used` gives the choice). `summary()` reports `peak_rss_mb` (febio4: its process; core: this process's peak), and for the core `solver_mb` (solver buffers, `r.memory` by part) and `rss_growth_mb` (growth of the process peak during the run). On Finley 59F L4–L5 the core's estimate is 450 MB against 454 MB measured for a standalone `febio-rs` run.
 
 - **Finding `febio4`:** `febio=` argument, then `$FEBIO4`, then `febio4` on `PATH`, then `build/bin` or `cmbuild/bin` in the repository.
 - **`run` options:**

@@ -50,7 +50,8 @@ def material_names(feb_text):
 
 def qoi(feb_path, xplt_path, log_text=None):
     """QoIs of one run: dict(rom_deg={body: deg}, idp={material: p}, facet_force={surface: |F|})."""
-    names = material_names(open(feb_path, encoding="latin-1").read())
+    with open(feb_path, encoding="latin-1") as f:
+        names = material_names(f.read())
     res = dict(rom_deg=rotations_from_log(log_text) if log_text else {}, idp={}, facet_force={})
     if not os.path.exists(xplt_path):
         return res
@@ -113,8 +114,10 @@ def write_record(feb_path, xplt_path, log_text, path, meta=()):
     run, one row per plot state: ROM from the log (rigid_body_data qx;qy;qz;qw), IDP and
     facet forces from the plot file (float32). meta: extra (key, value) header lines."""
     import hashlib
-    names = material_names(open(feb_path, encoding="latin-1").read())
-    sha = hashlib.sha256(open(feb_path, "rb").read()).hexdigest()
+    with open(feb_path, "rb") as f:
+        raw = f.read()
+    names = material_names(raw.decode("latin-1"))
+    sha = hashlib.sha256(raw).hexdigest()
     steps, rot = _log_steps(log_text or "")
     p = read_xplt(xplt_path, last_only=False)
     ids = sorted({k for d in rot.values() for k in d}, key=lambda x: (len(x), x))
