@@ -1648,6 +1648,181 @@ fn vtk_cell_type(k: &ElemType) -> Result<u8, String> {
     })
 }
 
+/// VTK cell type of a surface facet
+fn vtk_facet_type(k: &ElemType) -> Option<u8> {
+    Some(match k {
+        ElemType::Tri3 => 5,
+        ElemType::Quad4 => 9,
+        ElemType::Tri6 => 22,
+        ElemType::Quad8 => 23,
+        ElemType::Quad9 => 28,
+        _ => return None,
+    })
+}
+
+/// Contact surfaces as their own VTK grid (ROADMAP 6.5): one cell per facet, points
+/// limited to the surfaces' nodes, built at the first state (the contact interfaces are
+/// known from the solver).
+struct VtkSurfaces {
+    /// contact surface names, in the model's surface order
+    names: Vec<String>,
+    /// facets per surface
+    counts: Vec<usize>,
+    /// model node index of every surface point
+    nodes: Vec<usize>,
+    /// POINTS (reference), CELLS, CELL_TYPES
+    mesh: String,
+    series: Vec<(String, f64)>,
+}
+
+impl VtkSurfaces {
+    fn new(s: &StaticSolver) -> Option<VtkSurfaces> {
+        let m = s.m;
+        let x = s.positions();
+        let names: Vec<String> = m
+            .surface_order
+            .iter()
+            .filter(|n| contact_surface(s, n, &x).is_some())
+            .cloned()
+            .collect();
+        if names.is_empty() {
+            return None;
+        }
+        let mut local = std::collections::HashMap::new();
+        let mut nodes = Vec::new();
+        let mut cells: Vec<(u8, Vec<usize>)> = Vec::new();
+        let mut counts = Vec::new();
+        for n in &names {
+            let fs = &m.surfaces[n];
+            counts.push(fs.len());
+            for (k, f) in fs {
+                let ct = vtk_facet_type(k)?;
+                let c = f
+                    .iter()
+                    .map(|&a| {
+                        *local.entry(a).or_insert_with(|| {
+                            nodes.push(a);
+                            nodes.len() - 1
+                        })
+                    })
+                    .collect();
+                cells.push((ct, c));
+            }
+        }
+        use std::fmt::Write as _;
+        let mut t = String::new();
+        let _ = writeln!(t, "POINTS {} float", nodes.len());
+        for &a in &nodes {
+            let p = m.nodes[a];
+            let _ = writeln!(t, "{} {} {}", p[0], p[1], p[2]);
+        }
+        let size: usize = cells.iter().map(|(_, c)| c.len() + 1).sum();
+        let _ = writeln!(t, "\nCELLS {} {size}", cells.len());
+        for (_, c) in &cells {
+            let _ = write!(t, "{}", c.len());
+            for a in c {
+                let _ = write!(t, " {a}");
+            }
+            t.push('\n');
+        }
+        let _ = writeln!(t, "\nCELL_TYPES {}", cells.len());
+        for (ct, _) in &cells {
+            let _ = writeln!(t, "{ct}");
+        }
+        Some(VtkSurfaces {
+            names,
+            counts,
+            nodes,
+            mesh: t,
+            series: Vec::new(),
+        })
+    }
+
+    fn write_state(
+        &mut self,
+        s: &StaticSolver,
+        stem: &Path,
+        vars: &[(Var, String)],
+    ) -> std::io::Result<()> {
+        let x = s.positions();
+        let data: Vec<SurfaceData> = self
+            .names
+            .iter()
+            .map(|n| contact_surface(s, n, &x).expect("contact surface"))
+            .collect();
+        let n = self.series.len();
+        let path = std::path::PathBuf::from(format!("{}.surface.{n}.vtk", stem.display()));
+        let mut f = BufWriter::new(File::create(&path)?);
+        writeln!(f, "# vtk DataFile Version 3.0")?;
+        writeln!(f, "time {}", s.time)?;
+        writeln!(f, "ASCII")?;
+        writeln!(f, "DATASET UNSTRUCTURED_GRID")?;
+        f.write_all(self.mesh.as_bytes())?;
+        writeln!(f, "\nPOINT_DATA {}", self.nodes.len())?;
+        writeln!(f, "VECTORS displacement float")?;
+        for &a in &self.nodes {
+            let u = f3(s.u[a]);
+            writeln!(f, "{} {} {}", u[0], u[1], u[2])?;
+        }
+        let ncell: usize = self.counts.iter().sum();
+        writeln!(f, "\nCELL_DATA {ncell}")?;
+        writeln!(f, "SCALARS surface_id int\nLOOKUP_TABLE default")?;
+        for (k, &c) in self.counts.iter().enumerate() {
+            for _ in 0..c {
+                writeln!(f, "{k}")?;
+            }
+        }
+        for (v, name) in vars {
+            match v {
+                Var::ContactGap | Var::ContactPressure => {
+                    writeln!(f, "SCALARS {} float\nLOOKUP_TABLE default", vtk_name(name))?
+                }
+                _ => writeln!(f, "VECTORS {} float", vtk_name(name))?,
+            }
+            for (force, gap, p, tr) in &data {
+                for i in 0..gap.len() {
+                    match v {
+                        Var::ContactGap => writeln!(f, "{}", gap[i] as f32)?,
+                        Var::ContactPressure => writeln!(f, "{}", p[i] as f32)?,
+                        Var::ContactTraction => {
+                            let t = f3(tr[i]);
+                            writeln!(f, "{} {} {}", t[0], t[1], t[2])?
+                        }
+                        // the surface's total force, on each of its facets
+                        _ => {
+                            let t = f3(*force);
+                            writeln!(f, "{} {} {}", t[0], t[1], t[2])?
+                        }
+                    }
+                }
+            }
+        }
+        f.flush()?;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.series.push((name, s.time));
+        write_series(
+            &format!("{}.surface.vtk.series", stem.display()),
+            &self.series,
+        )
+    }
+}
+
+/// ParaView's file series (JSON), rewritten after every state
+fn write_series(path: &str, series: &[(String, f64)]) -> std::io::Result<()> {
+    let mut j = String::from("{\n  \"file-series-version\": \"1.0\",\n  \"files\": [\n");
+    for (i, (n, t)) in series.iter().enumerate() {
+        let sep = if i + 1 < series.len() { "," } else { "" };
+        j.push_str(&format!(
+            "    {{ \"name\": \"{n}\", \"time\": {t} }}{sep}\n"
+        ));
+    }
+    j.push_str("  ]\n}\n");
+    std::fs::write(path, j)
+}
+
 /// VTK array name: FEBio's variable name with whitespace replaced by '_'
 fn vtk_name(s: &str) -> String {
     s.chars()
@@ -1666,11 +1841,19 @@ struct Vtk {
     nelems: usize,
     /// (file name, time) of the states written so far
     series: Vec<(String, f64)>,
+    /// contact surface variables, written to `stem.surface.N.vtk`
+    svars: Vec<(Var, String)>,
+    /// None until the first state; Some(None): no contact surfaces
+    surfaces: Option<Option<VtkSurfaces>>,
 }
 
 impl Vtk {
     fn new(m: &Model, path: &Path) -> Result<Vtk, String> {
         let stem = path.with_extension("");
+        let svars: Vec<(Var, String)> = plot_vars(m)
+            .into_iter()
+            .filter(|(v, _)| v.info().0 == Class::Surface)
+            .collect();
         let vars: Vec<(Var, String)> = plot_vars(m)
             .into_iter()
             .filter(|(v, _)| {
@@ -1731,6 +1914,8 @@ impl Vtk {
             mesh: t,
             nelems: cells.len(),
             series: Vec::new(),
+            svars,
+            surfaces: None,
         })
     }
 
@@ -1861,16 +2046,13 @@ impl Vtk {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         self.series.push((name, s.time));
-        // ParaView time series file, rewritten after every state
-        let mut j = String::from("{\n  \"file-series-version\": \"1.0\",\n  \"files\": [\n");
-        for (i, (n, t)) in self.series.iter().enumerate() {
-            let sep = if i + 1 < self.series.len() { "," } else { "" };
-            j.push_str(&format!(
-                "    {{ \"name\": \"{n}\", \"time\": {t} }}{sep}\n"
-            ));
+        write_series(&format!("{}.vtk.series", self.stem.display()), &self.series)?;
+        if !self.svars.is_empty() {
+            let surf = self.surfaces.get_or_insert_with(|| VtkSurfaces::new(s));
+            if let Some(surf) = surf {
+                surf.write_state(s, &self.stem, &self.svars)?;
+            }
         }
-        j.push_str("  ]\n}\n");
-        std::fs::write(format!("{}.vtk.series", self.stem.display()), j)?;
         Ok(())
     }
 }
