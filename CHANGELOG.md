@@ -12,6 +12,16 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.2.0] - 2026-12-12
+
+### Added
+- **A GitHub Release for every version from now on** (`.github/workflows/release.yml`). Each merge into `main` tags the commit `vX.Y.Z` and publishes a release: the version's CHANGELOG section as notes, `febio-rs` binaries for Linux x86-64 (glibc ≥ 2.35), Linux arm64 and macOS arm64, the source archive, and `SHA256SUMS`. A follow-up job installs the new release on Linux and macOS and checks `febio-rs -version`. Pull requests that change the workflow or the installer build the assets without publishing.
+- **Installer with version selection:** `install.sh [VERSION] [--prefix DIR] [--from-source] [--python]`, default the latest release (`curl -fsSL .../install.sh | bash -s -- 3.2.0`). Prebuilt binary where one exists, otherwise a `cargo` build of the tagged source; `--python` builds the in-process core and puts `febio_rs` on the user's Python path; downloads are checked against `SHA256SUMS`.
+- `febio-rs -version`.
+
+### Changed
+- **Docs for a fresh install:** README Installation section (installer, pinned versions, from a clone, checks); BUILD.md rewritten for this fork (prerequisites per OS, MKL via `ci/rust/setup-mkl.sh`, CMake options, checks, troubleshooting; it was upstream FEBio's GUI guide with missing images); CONTRIBUTING.md rewritten (issues, setup and tests, PR rules, release, determinism, text-only files).
+
 ## [3.1.0] - 2026-12-12
 
 ### Added
