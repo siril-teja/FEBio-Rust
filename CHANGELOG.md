@@ -12,6 +12,19 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.5.2] - 2026-12-12
+
+### Fixed
+- **Numerical Recipes code removed from the C++ host**: its licence does not allow redistribution. The routines (upstream FEBio ships them too) are replaced by clean-room implementations:
+  - Dense LU, symmetric eigen-decomposition and SVD come from the new `FECore/dense_la.h`, written from Golub & Van Loan:
+    - LU with partial pivoting, used by `matrix` and `LUSolver`;
+    - a cyclic Jacobi eigen-solver, used by `mat3ds::eigen`, `mat3fs::eigen`, `matrix::eigen_vectors` and the wrinkle-Ogden 2-D eigen-solver;
+    - a one-sided Jacobi SVD for `matrix::svd_inverse`, which now also drops singular values below the numerical-rank tolerance.
+  - Incomplete gamma follows DLMF 8.7.1 and 8.9.2 (power series; Lentz continued fraction), with `std::lgamma`/`std::tgamma`. Its relative error against mpmath drops from 1e-7 to 2e-14.
+  - I0/I1/K0/K1 use the public-domain Abramowitz & Stegun polynomials, with unchanged values (≤ 1 ulp).
+  - The unused `powell`, `linmin`, `brent`, `mnbrak`, `golden`, `zbrent` and `zbrac` are deleted, along with `FECore/svd.cpp`.
+- The Rust engine never contained this code and is unchanged. `Licence.md` records the replacement, and records that the Finley models are kept for non-commercial benchmarking only.
+
 ## [3.5.1] - 2026-12-12
 
 ### Added

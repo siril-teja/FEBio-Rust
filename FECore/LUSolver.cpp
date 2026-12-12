@@ -25,6 +25,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.*/
 #include "stdafx.h"
 #include "LUSolver.h"
+#include "dense_la.h"
 #include <math.h>
 
 //-----------------------------------------------------------------------------
@@ -57,67 +58,19 @@ bool LUSolver::PreProcess()
 bool LUSolver::Factor()
 {
 	FECore::DenseMatrix& a = *m_pA;
+	const int n = a.Rows();
 
-	const double TINY = 1.0e-20;
-	int i, imax, j, k;
-	double big, dum, sum, temp;
+	// a zero row makes the matrix singular
+	for (int i = 0; i < n; ++i)
+	{
+		bool zero = true;
+		for (int j = 0; j < n && zero; ++j) zero = (a(i, j) == 0.0);
+		if (zero) return false;
+	}
 
-	int n = a.Rows();
-	// create index vector
+	// LU factorization with partial pivoting (see dense_la.h)
 	indx.resize(n);
-
-	vector<double> vv(n);
-	for (i=0; i<n; ++i)
-	{
-		big = 0;
-		for (j=0; j<n; ++j)
-			if ((temp=fabs(a(i,j))) > big) big = temp;
-		if (big == 0) return false; // singular matrix
-		vv[i] = 1.0 / big;
-	}
-
-	for (j=0; j<n; ++j)
-	{
-		for (i=0; i<j; ++i)
-		{
-			sum = a(i,j);
-			for (k=0; k<i; ++k) sum -= a(i,k)*a(k,j);
-			a(i,j) = sum;
-		}
-		big = 0;
-		imax = j;
-		for (i=j;i<n;++i)
-		{
-			sum = a(i,j);
-			for (k=0; k<j; ++k) sum -= a(i,k)*a(k,j);
-			a(i,j) = sum;
-			if ((dum=vv[i]*fabs(sum))>=big)
-			{
-				big = dum;
-				imax = i;
-			}
-		}
-
-		if (j != imax)
-		{
-			for (k=0; k<n; ++k)
-			{
-				dum = a(imax,k);
-				a(imax,k) = a(j,k);
-				a(j,k) = dum;
-			}
-			vv[imax] = vv[j];
-		}
-
-		indx[j] = imax;
-		if (a(j,j) == 0) a(j,j) = TINY;
-		if (j != n-1)
-		{
-			dum = 1.0/a(j,j);
-			for (i=j+1;i<n; ++i) a(i,j) *= dum;
-		}
-	}
-
+	dense_la::lu_factor(n, [&a](int i, int j) -> double& { return a(i, j); }, indx.data());
 	return true;
 }
 
@@ -125,30 +78,9 @@ bool LUSolver::Factor()
 bool LUSolver::BackSolve(double* x, double* b)
 {
 	FECore::DenseMatrix& a = *m_pA;
-
-	int n = a.Rows();
-	for (int i=0; i<n; i++) x[i] = b[i];
-
-	int ii=0;
-	for (int i=0; i<n; ++i)
-	{
-		int ip = indx[i];
-		double sum = x[ip];
-		x[ip] = x[i];
-		if (ii != 0)
-			for (int j=ii-1;j<i;++j) sum -= a(i,j)*x[j];
-		else if (sum != 0)
-			ii = i+1;
-		x[i] = sum;
-	}
-
-	for (int i=n-1; i>=0; --i)
-	{
-		double sum = x[i];
-		for (int j=i+1; j<n; ++j) sum -= a(i,j)*x[j];
-		x[i] = sum/a(i,i);
-	}
-
+	const int n = a.Rows();
+	for (int i = 0; i < n; i++) x[i] = b[i];
+	dense_la::lu_solve(n, [&a](int i, int j) -> double& { return a(i, j); }, indx.data(), x);
 	return true;
 }
 

@@ -23,131 +23,87 @@
  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  SOFTWARE.*/
+// Gamma-function helpers, written for FEBio-Rust from the definitions in the NIST Digital
+// Library of Mathematical Functions (DLMF, https://dlmf.nist.gov), chapters 5 and 8.
 #include "stdafx.h"
 #include "gamma.h"
-#include <limits>
-#include <math.h>
-
-#ifndef M_PI
-#define M_PI 3.141592653589793238462643
-#endif
+#include <cmath>
 
 //---------------------------------------------------------------------------------
-// evaluate natural logarithm of gamma function
+// natural logarithm of Gamma(x), x > 0
 double gammaln(double x)
 {
-    static double c[6] = {
-        76.18009172947146,
-        -86.50532032941677,
-        24.01409824083091,
-        -1.231739572450155,
-        0.1208650973866179e-2,
-        -0.5395239384953e-5};
-    double z = x;
-    double gln = x + 5.5;
-    gln -= (x+0.5)*log(gln);
-    double s = 1.000000000190015;
-    for (int i=0; i<6; ++i) s += c[i]/++z;
-    gln = -gln + log(2.5066282746310005*s/x);
-    return gln;
+	return std::lgamma(x);
 }
 
 //---------------------------------------------------------------------------------
-// evaluate the inverse of the gamma function
-double gammainv(double x) {
-    if (x >= 0) return exp(-gammaln(x));
-    else return sin(M_PI*x)*exp(gammaln(1-x))/M_PI;
+// 1/Gamma(x) for any real x; zero at the poles x = 0, -1, -2, ...
+double gammainv(double x)
+{
+	if (x <= 0.0 && x == std::floor(x)) return 0.0;
+	return 1.0 / std::tgamma(x);
 }
 
 //---------------------------------------------------------------------------------
-// evaluate the incomplete Gamma function
-// adapted from Numerical Recipes in Fortran
-
-bool gser(double& gamser, double a, double x, double& gln) {
-    const int ITMAX = 100;
-    const double EPS = 3e-7;
-    gln = gammaln(a);
-    if (x > 0) {
-        double ap = a;
-        double sum = 1./a;
-        double del = sum;
-        bool cnvgd = true;
-        for (int n=1; n<=ITMAX; ++n) {
-            ap += 1;
-            del*= x/ap;
-            sum += del;
-            if (fabs(del) < fabs(sum)*EPS) break;
-            if (n == ITMAX) cnvgd = false;
-        }
-        if (!cnvgd) return false;
-        gamser = sum*exp(-x+a*log(x)-gln);
-    }
-    else {
-        gamser = 0;
-        return false;
-    }
-	return true;
+// Regularized lower incomplete gamma function P(a,x) from its power series (DLMF 8.7.1)
+//   P(a,x) = x^a e^-x / Gamma(a+1) * sum_k x^k / ((a+1)(a+2)...(a+k)),
+// used for x < a + 1, where it converges fast.
+static double gamma_P_series(double a, double x)
+{
+	double term = 1.0, sum = 1.0;
+	for (int k = 1; k < 10000; ++k)
+	{
+		term *= x / (a + k);
+		sum += term;
+		if (std::fabs(term) <= 1e-17 * std::fabs(sum)) break;
+	}
+	return sum * std::exp(a * std::log(x) - x - std::lgamma(a + 1.0));
 }
 
-bool gcf(double& gammcf, double a, double x, double& gln) {
-    const int ITMAX = 100;
-    const double EPS = 3e-7, FPMIN = 10*std::numeric_limits<double>::epsilon();
-    gln = gammaln(a);
-    double b = x+1-a;
-    double c = 1./FPMIN;
-    double d = 1./b;
-    double h = d;
-    bool cnvgd = true;
-    for (int i=1; i<=ITMAX; ++i) {
-        double an = -i*(i-a);
-        b += 2;
-        d = an*d+b;
-        if (fabs(d) < FPMIN) d = FPMIN;
-        c = b + an/c;
-        if (fabs(c) < FPMIN) c = FPMIN;
-        d = 1./d;
-        double del = d*c;
-        h *= del;
-        if (fabs(del-1) < EPS) break;
-        if (i == ITMAX) cnvgd = false;
-    }
-    if (!cnvgd) return false;
-    gammcf = exp(-x+a*log(x)-gln)*h;
-    return true;
+//---------------------------------------------------------------------------------
+// Regularized upper incomplete gamma function Q(a,x) from the continued fraction
+// (DLMF 8.9.2, in its even form)
+//   Gamma(a,x) = e^-x x^a / (b0 + a1/(b1 + a2/(b2 + ...))),  b_n = x + 2n + 1 - a,
+//   a_n = -n (n - a),
+// evaluated with the modified Lentz algorithm; used for x >= a + 1.
+static double gamma_Q_fraction(double a, double x)
+{
+	const double tiny = 1e-300;
+	double f = x + 1.0 - a;
+	if (f == 0.0) f = tiny;
+	double C = f, D = 0.0;
+	for (int n = 1; n < 10000; ++n)
+	{
+		const double an = -n * (n - a);
+		const double bn = x + 2.0 * n + 1.0 - a;
+		D = bn + an * D;
+		if (D == 0.0) D = tiny;
+		C = bn + an / C;
+		if (C == 0.0) C = tiny;
+		D = 1.0 / D;
+		const double delta = C * D;
+		f *= delta;
+		if (std::fabs(delta - 1.0) <= 1e-16) break;
+	}
+	return std::exp(a * std::log(x) - x - std::lgamma(a)) / f;
 }
 
+//---------------------------------------------------------------------------------
+// lower incomplete Gamma function gamma(a,x) = P(a,x) Gamma(a); a > 0, x >= 0
 double gamma_inc_P(double a, double x)
 {
-    // returns the lower incomplete Gamma function
-    if ((x >= 0) && (a >= 0)) {
-        if (x < a+1) {
-            double gamser, gln;
-            gser(gamser,a,x,gln);
-            return gamser*exp(gln);
-        }
-        else {
-            double gammcf, gln;
-            gcf(gammcf, a, x, gln);
-            return (1-gammcf)*exp(gln);
-        }
-    }
-    return 0.0;
+	if (!(a > 0.0) || !(x >= 0.0)) return 0.0;
+	if (x == 0.0) return 0.0;
+	const double P = (x < a + 1.0 ? gamma_P_series(a, x) : 1.0 - gamma_Q_fraction(a, x));
+	return P * std::tgamma(a);
 }
 
+//---------------------------------------------------------------------------------
+// upper incomplete Gamma function Gamma(a,x) = Q(a,x) Gamma(a); a > 0, x >= 0
 double gamma_inc_Q(double a, double x)
 {
-    // returns the upper incomplete Gamma function
-    if ((x >= 0) && (a >= 0)) {
-        if (x < a+1) {
-            double gamser, gln;
-            gser(gamser,a,x,gln);
-            return (1-gamser)*exp(gln);
-        }
-        else {
-            double gammcf, gln;
-            gcf(gammcf, a, x, gln);
-            return gammcf*exp(gln);
-        }
-    }
-    return 0.0;
+	if (!(a > 0.0) || !(x >= 0.0)) return 0.0;
+	if (x == 0.0) return std::tgamma(a);
+	const double Q = (x < a + 1.0 ? 1.0 - gamma_P_series(a, x) : gamma_Q_fraction(a, x));
+	return Q * std::tgamma(a);
 }

@@ -23,151 +23,83 @@
  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  SOFTWARE.*/
+// Modified Bessel functions I0, I1, K0, K1 of real argument from the polynomial
+// approximations of Abramowitz & Stegun, Handbook of Mathematical Functions (1964),
+// formulas 9.8.1-9.8.8 (|error| < 2e-7 relative to the leading factor).
 #include "stdafx.h"
-#include "gamma.h"
-#include <limits>
-#include <math.h>
-
-
 #include "besselIK.h"
+#include <cmath>
+
+// c[0] + c[1] y + ... + c[n-1] y^(n-1) (Horner)
+static double poly(const double* c, int n, double y)
+{
+	double s = c[n - 1];
+	for (int i = n - 2; i >= 0; --i) s = s * y + c[i];
+	return s;
+}
+
+// A&S 9.8.1 (t = x/3.75, |x| <= 3.75; series in t^2) and 9.8.2 (x >= 3.75; series in 1/t)
+static const double I0_small[] = { 1.0, 3.5156229, 3.0899424, 1.2067492, 0.2659732, 0.0360768, 0.0045813 };
+static const double I0_large[] = { 0.39894228, 0.01328592, 0.00225319, -0.00157565, 0.00916281,
+	-0.02057706, 0.02635537, -0.01647633, 0.00392377 };
+// A&S 9.8.3 and 9.8.4
+static const double I1_small[] = { 0.5, 0.87890594, 0.51498869, 0.15084934, 0.02658733, 0.00301532, 0.00032411 };
+static const double I1_large[] = { 0.39894228, -0.03988024, -0.00362018, 0.00163801, -0.01031555,
+	0.02282967, -0.02895312, 0.01787654, -0.00420059 };
+// A&S 9.8.5 (x <= 2; series in (x/2)^2) and 9.8.6 (x >= 2; series in 2/x)
+static const double K0_small[] = { -0.57721566, 0.42278420, 0.23069756, 0.03488590, 0.00262698, 0.00010750, 0.00000740 };
+static const double K0_large[] = { 1.25331414, -0.07832358, 0.02189568, -0.01062446, 0.00587872, -0.00251540, 0.00053208 };
+// A&S 9.8.7 and 9.8.8
+static const double K1_small[] = { 1.0, 0.15443144, -0.67278579, -0.18156897, -0.01919402, -0.00110404, -0.00004686 };
+static const double K1_large[] = { 1.25331414, 0.23498619, -0.03655620, 0.01504268, -0.00780353, 0.00325614, -0.00068245 };
+
+template <int N> static double poly(const double (&c)[N], double y) { return poly(c, N, y); }
 
 // modified Bessel function of the first kind I0(x) (real x)
 double i0(double x)
 {
-    double ax,ans;
-    double y;
-    if ((ax=fabs(x)) < 3.75) {
-        y=x/3.75;
-        y*=y;
-        ans=1.0+y*(3.5156229+y*(3.0899424+y*
-                                (1.2067492+y*
-                                 (0.2659732+y*(0.360768e-1+y*0.45813e-2))
-                                 )
-                                )
-                   );
-    }
-    else {
-        y=3.75/ax;
-        ans=(exp(ax)/sqrt(ax))*(0.39894228+y*
-                                (0.1328592e-1+y*
-                                 (0.225319e-2+y*
-                                  (-0.157565e-2+y*(0.916281e-2 +y*
-                                                   (-0.2057706e-1+y*
-                                                    (0.2635537e-1+y*
-                                                     (-0.1647633e-1 +y*0.392377e-2)
-                                                     )
-                                                    )
-                                                   )
-                                   )
-                                  )
-                                 )
-                                );
-    }
-    return ans;
+	const double ax = std::fabs(x);
+	if (ax < 3.75)
+	{
+		const double t = x / 3.75;
+		return poly(I0_small, t * t);
+	}
+	return std::exp(ax) / std::sqrt(ax) * poly(I0_large, 3.75 / ax);
 }
 
 // modified Bessel function of the first kind I1(x) (real x)
 double i1(double x)
 {
-    double ax,ans;
-    double y;
-    if ((ax=fabs(x)) < 3.75) {
-        y=x/3.75;
-        y*=y;
-        ans=ax*(0.5+y*(0.87890594+y*
-                       (0.51498869+y*(0.15084934+y*
-                                      (0.2658733e-1+y*
-                                       (0.301532e-2+y*0.32411e-3)
-                                       )
-                                      )
-                        )
-                       )
-                );
-    }
-    else {
-        y=3.75/ax;
-        ans=0.2282967e-1+y*(-0.2895312e-1+y*
-                            (0.1787654e-1-y*0.420059e-2));
-        ans=0.39894228+y*(-0.3988024e-1+y*(-0.362018e-2+y*
-                                           (0.163801e-2+y*(-0.1031555e-1+y*ans)
-                                            )
-                                           )
-                          );
-        ans *= (exp(ax)/sqrt(ax));
-    }
-    return (x < 0.0) ? -ans : ans;
+	const double ax = std::fabs(x);
+	double r;
+	if (ax < 3.75)
+	{
+		const double t = x / 3.75;
+		r = ax * poly(I1_small, t * t);
+	}
+	else
+		r = std::exp(ax) / std::sqrt(ax) * poly(I1_large, 3.75 / ax);
+	return (x < 0.0 ? -r : r);
 }
 
-// modified Bessel function of the second kind K0(x) (real x)
+// modified Bessel function of the second kind K0(x) (x > 0)
 double k0(double x)
 {
-    double y,ans;
-    if (x <= 2.0) {
-        y=x*x/4.0;
-        ans=(-log(x/2.0)*i0(x))+(-0.57721566+y*
-                                 (0.42278420 +y*
-                                  (0.23069756+y*
-                                   (0.3488590e-1+y*
-                                    (0.262698e-2 +y*
-                                     (0.10750e-3+y*0.74e-5)
-                                     )
-                                    )
-                                   )
-                                  )
-                                 );
-    }
-    else {
-        y=2.0/x;
-        ans=(exp(-x)/sqrt(x))*(1.25331414+y*
-                               (-0.7832358e-1 +y*
-                                (0.2189568e-1+y*(-0.1062446e-1+y*
-                                                 (0.587872e-2 +y*
-                                                  (-0.251540e-2+y*0.53208e-3)
-                                                  )
-                                                 )
-                                 )
-                                )
-                               );
-    }
-    return ans;
+	if (x <= 2.0)
+	{
+		const double h = 0.5 * x;
+		return -std::log(h) * i0(x) + poly(K0_small, h * h);
+	}
+	return std::exp(-x) / std::sqrt(x) * poly(K0_large, 2.0 / x);
 }
 
-// modified Bessel function of the second kind K1(x) (real x)
+// modified Bessel function of the second kind K1(x) (x > 0)
 double k1(double x)
 {
-    double y,ans;
-    if (x <= 2.0) {
-        y=x*x/4.0;
-        ans=(log(x/2.0)*i1(x))+(1.0/x)*(1.0+y*
-                                        (0.15443144 +y*
-                                         (-0.67278579+y*
-                                          (-0.18156897+y*
-                                           (-0.1919402e-1 +y*
-                                            (-0.110404e-2+y*
-                                             (-0.4686e-4)
-                                             )
-                                            )
-                                           )
-                                          )
-                                         )
-                                        );
-    }
-    else {
-        y=2.0/x;
-        ans=(exp(-x)/sqrt(x))*(1.25331414+y*
-                               (0.23498619 +y*
-                                (-0.3655620e-1+y*
-                                 (0.1504268e-1+y*
-                                  (-0.780353e-2 +y*
-                                   (0.325614e-2+y*
-                                    (-0.68245e-3)
-                                    )
-                                   )
-                                  )
-                                 )
-                                )
-                               );
-    }
-    return ans;
+	if (x <= 2.0)
+	{
+		const double h = 0.5 * x;
+		return std::log(h) * i1(x) + poly(K1_small, h * h) / x;
+	}
+	return std::exp(-x) / std::sqrt(x) * poly(K1_large, 2.0 / x);
 }
-
