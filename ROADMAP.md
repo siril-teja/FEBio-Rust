@@ -99,3 +99,28 @@ Status: ✅ done · 🟡 partly done · 🔄 in progress · ⬜ planned · ➖ c
 | 5.3 | Parallel load cases and parameter sweeps from Python | ✅ |
 | 5.4 | Rust core becomes the default; C++ kept as reference only (`febio-rs` executable; `febio_rs.run` uses the core, falls back to `febio4`) | ✅ |
 | 5.5 | Target check: ≥ 5× on up to 32 cores + L40, accuracy and determinism held | ⬜ |
+
+## Phase 6 — Batch runs: readable files, disk and memory
+
+Batch runs (parameter sweeps, load cases, many subjects) multiply every per-run cost. Measured on Finley 59F L4–L5 (24,415 nodes, 70,442 elements, 100 steps, Rust core, 4 threads):
+
+| plot output | disk per run | peak RSS | wall |
+|---|---:|---:|---:|
+| none (text log only) | 0.23 MB | 560 MB | 66.8 s |
+| `.xplt` (binary), every step | 233 MB | 567 MB | 64.9 s |
+| ASCII VTK, every step | 1,204 MB (101 states) | 567 MB | 75.2 s |
+| ASCII VTK, `plot_stride` 10 | 124 MB (11 states) | 564 MB | 75.5 s |
+
+QoIs identical in all four (ROM 4.0433°, IDP −0.7536, facet force 0). Wall times on a shared 4-core machine (±10%). Memory does not depend on the output; it is the solver's.
+
+| # | Item | Status |
+|---|---|---|
+| 6.1 | Inputs and reference logs as plain text in the repository (no binary archives; per-file SHA-256) | ✅ 3.0.1 |
+| 6.2 | Human-readable results: ASCII VTK output from the core (`-plot-format vtk`, Python `plot_format="vtk"`; FEBio's VTK layout, checked against the C++ writer) | ✅ |
+| 6.3 | Write only what is needed: `<plot_stride>` / `<output_stride>` honored by the core; `-plot-format none`; sweeps write no plot file by default (QoIs come from the solver in double precision) | ✅ |
+| 6.4 | Per-run QoI record as text (CSV/JSON: ROM, IDP, facet force per converged step, solver counts, version, input SHA-256) so batch results are traceable without plot files, for both engines | ⬜ |
+| 6.5 | Contact surface variables (pressure, gap, traction, force) in the VTK output (separate surface files) | ⬜ |
+| 6.6 | Smaller text plots: symmetric stress as 6 components, mesh written once per series, optional gzip (`.vtk.gz`, still text after `zcat`); target ≤ 2× `.xplt` | ⬜ |
+| 6.7 | Peak memory breakdown (factor fill, matrix, element/material caches, contact) on 59F L4–L5 and L1–L5, then cut the largest term; target −30% RSS at equal results | ⬜ |
+| 6.8 | Batch memory planning: report peak RSS per run in `summary()`; `sweep` chooses `jobs` from free memory as well as cores | ⬜ |
+| 6.9 | Parse a model once per sweep (shared read-only model, per-case parameter edits in memory) | ⬜ |

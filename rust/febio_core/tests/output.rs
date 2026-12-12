@@ -177,3 +177,68 @@ fn plot_and_log_of_a_uniaxial_stretch() {
     assert!((nv[1] - (lam - 1.0)).abs() < 1e-12);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// ASCII VTK output (FEBio's VTKPlotFile layout) with <plot_stride>: the initial state,
+/// every stride-th step and the last step
+#[test]
+fn vtk_plot_with_stride() {
+    use febio_core::output::PlotFormat;
+    let out = r#"<Output><plotfile type="vtk"><var type="displacement"/>
+<var type="reaction forces"/><var type="stress"/><var type="relative volume"/></plotfile></Output>
+</febio_spec>"#;
+    let txt = cube(1.2, "")
+        .replace(
+            "<analysis>STATIC</analysis>",
+            "<analysis>STATIC</analysis><plot_stride>3</plot_stride>",
+        )
+        .replace("</febio_spec>", out);
+    let m = read_str(&txt).unwrap();
+    assert_eq!(PlotFormat::of_model(&m).unwrap(), PlotFormat::Vtk);
+    let dir = std::env::temp_dir().join(format!("febio_rs_vtk_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = StaticSolver::new(&m, 2).unwrap();
+    s.output = Some(Box::new(
+        Output::new(&m, Some(&dir.join("c.vtk")), None).unwrap(),
+    ));
+    s.solve().unwrap();
+    // 4 steps of 0.25, stride 3: t = 0, 0.75 and the last step
+    let series = std::fs::read_to_string(dir.join("c.vtk.series")).unwrap();
+    for (k, t) in ["0", "0.75", "1"].iter().enumerate() {
+        assert!(series.contains(&format!("\"name\": \"c.{k}.vtk\", \"time\": {t} ")));
+    }
+    assert!(!dir.join("c.3.vtk").exists());
+    let v = std::fs::read_to_string(dir.join("c.2.vtk")).unwrap();
+    let lines: Vec<&str> = v.lines().collect();
+    assert_eq!(lines[0], "# vtk DataFile Version 3.0");
+    assert_eq!(lines[1], "time 1");
+    assert!(lines.contains(&"POINTS 27 float"));
+    assert!(lines.contains(&"CELLS 8 72"));
+    assert!(lines.contains(&"POINT_DATA 27"));
+    assert!(lines.contains(&"CELL_DATA 8"));
+    // displacements: float32, exactly as solved
+    let at = |key: &str| lines.iter().position(|l| *l == key).unwrap() + 1;
+    let d0 = at("VECTORS displacement float");
+    for (k, uk) in s.u.iter().enumerate() {
+        let got: Vec<f32> = lines[d0 + k]
+            .split(' ')
+            .map(|x| x.parse().unwrap())
+            .collect();
+        assert_eq!(got, uk.map(|x| x as f32));
+    }
+    // uniform stress: every cell's tensor is symmetric with the same sigma_zz
+    let s0 = at("TENSORS stress float");
+    let szz: Vec<f32> = (0..8)
+        .map(|e| {
+            lines[s0 + 4 * e + 2]
+                .split(' ')
+                .nth(2)
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
+        .collect();
+    assert!(szz
+        .iter()
+        .all(|&x| (x - szz[0]).abs() < 1e-5 * szz[0].abs()));
+    assert!(szz[0] > 0.0);
+}

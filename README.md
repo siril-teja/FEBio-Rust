@@ -38,7 +38,11 @@ It reads the same `.feb` files and writes FEBio's log and plot files. It needs o
 ```sh
 cd rust/febio_core && cargo build --release --bin febio-rs
 ./target/release/febio-rs -i model.feb -threads 8     # model.log + model.xplt (FEBio Studio)
+./target/release/febio-rs -i model.feb -plot-format vtk   # ASCII model.N.vtk + model.vtk.series (ParaView)
+./target/release/febio-rs -i model.feb -plot-format none  # text log only (batch runs)
 ```
+
+All inputs, logs and (with `-plot-format vtk`) results are plain text. `.xplt` is FEBio's binary plot format, kept for FEBio Studio; `<plot_stride>` / `<plot_level>` in the model limit how many states are written. See [ROADMAP Phase 6](ROADMAP.md) for disk and memory figures.
 
 From Python, `febio_rs.run` uses the core by default. It falls back to `febio4` when a model needs a feature the core lacks (the core refuses such models rather than ignoring the feature):
 

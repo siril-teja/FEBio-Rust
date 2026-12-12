@@ -1,22 +1,26 @@
 //! febio-rs: run a .feb model with the Rust FE core, FEBio style (ROADMAP 5.4).
 //!
-//! usage: febio-rs -i FILE.feb [-o FILE.log] [-p FILE.xplt] [-threads N] [-silent]
+//! usage: febio-rs -i FILE.feb [-o FILE.log] [-p FILE.xplt] [-plot-format xplt|vtk|none]
+//!                 [-threads N] [-silent]
 //!
 //! Writes FEBio's log file (step and iteration lines, `<logfile>` data records, iteration
 //! statistics, timings and the termination banner) and plot file, by default next to the
-//! model as FILE.log / FILE.xplt. Exit status 0 on normal termination, 1 on an error
+//! model as FILE.log / FILE.xplt. The plot format follows the model's `<plotfile type>`
+//! unless `-plot-format` sets it: `vtk` writes ASCII FILE.N.vtk per state plus
+//! FILE.vtk.series, `none` writes no plot file (batch runs that need only the log). Exit status 0 on normal termination, 1 on an error
 //! termination, 2 on bad input. Results do not depend on the thread count.
-use febio_core::output::Output;
+use febio_core::output::{Output, PlotFormat};
 use febio_core::solver::StaticSolver;
 use std::path::{Path, PathBuf};
 use std::process::exit;
 
-const USAGE: &str =
-    "usage: febio-rs -i FILE.feb [-o FILE.log] [-p FILE.xplt] [-threads N] [-silent]";
+const USAGE: &str = "usage: febio-rs -i FILE.feb [-o FILE.log] [-p FILE.xplt] \
+                     [-plot-format xplt|vtk|none] [-threads N] [-silent]";
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let (mut input, mut log, mut plot) = (None::<PathBuf>, None::<PathBuf>, None::<PathBuf>);
+    let mut format: Option<Option<PlotFormat>> = None;
     let (mut threads, mut silent) = (
         std::thread::available_parallelism().map_or(1, |n| n.get()),
         false,
@@ -33,6 +37,15 @@ fn main() {
             "-i" => input = Some(val(i).into()),
             "-o" => log = Some(val(i).into()),
             "-p" => plot = Some(val(i).into()),
+            "-plot-format" | "--plot-format" => {
+                format = Some(match val(i) {
+                    "none" => None,
+                    f => Some(PlotFormat::parse(f).unwrap_or_else(|e| {
+                        eprintln!("{e}\n{USAGE}");
+                        exit(2)
+                    })),
+                })
+            }
             "-threads" | "--threads" => {
                 threads = val(i).parse().unwrap_or_else(|_| {
                     eprintln!("{USAGE}");
@@ -65,15 +78,29 @@ fn main() {
         exit(2)
     };
     let log = log.unwrap_or_else(|| input.with_extension("log"));
-    let plot = plot.unwrap_or_else(|| input.with_extension("xplt"));
     let fail = |e: String| -> ! {
         eprintln!("{}: {e}", input.display());
         exit(2)
     };
     let m = febio_core::read_file(&input).unwrap_or_else(|e| fail(e.to_string()));
+    let format = match format {
+        Some(f) => f,
+        None => Some(PlotFormat::of_model(&m).unwrap_or_else(|e| fail(e))),
+    };
+    let plot = plot.unwrap_or_else(|| {
+        input.with_extension(match format {
+            Some(PlotFormat::Vtk) => "vtk",
+            _ => "xplt",
+        })
+    });
     let mut s = StaticSolver::new(&m, threads.max(1)).unwrap_or_else(|e| fail(e));
-    let o =
-        Output::new(&m, Some(Path::new(&plot)), Some(Path::new(&log))).unwrap_or_else(|e| fail(e));
+    let o = Output::with_format(
+        &m,
+        format.map(|_| Path::new(&plot)),
+        format.unwrap_or(PlotFormat::Xplt),
+        Some(Path::new(&log)),
+    )
+    .unwrap_or_else(|e| fail(e));
     s.output = Some(Box::new(o));
     let t0 = std::time::Instant::now();
     let r = s.solve();

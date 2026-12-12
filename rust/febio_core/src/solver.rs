@@ -208,11 +208,10 @@ impl Control {
                     }
                     self.stepper = Some(ts);
                 }
+                // read by output::Output
+                "plot_level" | "plot_stride" | "output_level" | "output_stride" => {}
                 // no effect on a static solid analysis with direct solves
-                "plot_level"
-                | "plot_stride"
-                | "print_level"
-                | "output_level"
+                "print_level"
                 | "linear_solver"
                 | "optimize_bw"
                 | "equation_scheme"
@@ -229,7 +228,6 @@ impl Control {
                 | "reform_augment"
                 | "plot_range"
                 | "plot_zero_state"
-                | "output_stride"
                 | "adaptor_re_solve"
                 | "shell_formulation"
                 | "plot_hint"

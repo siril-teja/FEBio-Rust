@@ -1,4 +1,17 @@
-//! Plot (`.xplt`) and log file output of the static solver (ROADMAP 4.9).
+//! Plot (`.xplt` or ASCII `.vtk`) and log file output of the static solver (ROADMAP 4.9).
+//!
+//! The plot format follows `<plotfile type>` (`febio`: `.xplt`, `vtk`: legacy ASCII VTK)
+//! unless the caller overrides it ([`PlotFormat`]). States are written as `<plot_level>`
+//! and `<plot_stride>` select (`<output_level>` / `<output_stride>` for the log), with
+//! FEBio's rules: every `stride`-th converged step, must points and the last step.
+//!
+//! The VTK output mirrors FEBio's VTKPlotFile: one file per state, `stem.N.vtk`
+//! (N = 0, 1, ...), with the reference coordinates, the cells of every solid and spring
+//! domain, nodal variables as POINT_DATA and per-element variables (stress, relative
+//! volume) as CELL_DATA after `part_id`; field values are float32 (the `.xplt` precision),
+//! printed as the shortest decimal that reads back exactly. `stem.vtk.series` lists the
+//! files and their times (ParaView reads it as a time series). Region and surface
+//! variables (rigid-body and contact data) are not part of the VTK output, as in FEBio.
 //!
 //! The plot file follows FEBioPlotFile (format version 0x0035, uncompressed): the root
 //! section (header and dictionary), the mesh section (nodes, one domain per `<Elements>`
@@ -50,23 +63,63 @@ impl Level {
             o => Err(format!("output level '{o}' not supported")),
         }
     }
-    fn writes(self, step: usize, last: bool, must: bool) -> bool {
+    /// FEBioModel's plot rule: the initial state, every `stride`-th step, must points and
+    /// the last step
+    fn writes(self, step: usize, last: bool, must: bool, stride: usize) -> bool {
         match self {
             Level::Never => false,
             _ if step == 0 => true,
-            Level::MajorIterations => true,
+            Level::MajorIterations => step.is_multiple_of(stride.max(1)) || must || last,
             Level::MustPoints => must || last,
             Level::Final => last,
         }
     }
 }
 
+/// Plot file format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlotFormat {
+    /// FEBio's binary plot file (`.xplt`), read by FEBio Studio
+    Xplt,
+    /// legacy ASCII VTK, one `stem.N.vtk` per state plus `stem.vtk.series`
+    Vtk,
+}
+
+impl PlotFormat {
+    /// `xplt` / `febio` or `vtk`
+    pub fn parse(s: &str) -> Result<PlotFormat, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "xplt" | "febio" => Ok(PlotFormat::Xplt),
+            "vtk" => Ok(PlotFormat::Vtk),
+            o => Err(format!("plot format '{o}' not supported (xplt, vtk)")),
+        }
+    }
+    /// the model's `<plotfile type>` (default: xplt)
+    pub fn of_model(m: &Model) -> Result<PlotFormat, String> {
+        match m
+            .section("Output")
+            .and_then(|o| o.child("plotfile"))
+            .and_then(|p| p.attr("type"))
+        {
+            Some(t) => PlotFormat::parse(t),
+            None => Ok(PlotFormat::Xplt),
+        }
+    }
+}
+
+enum PlotWriter {
+    Xplt(Plot),
+    Vtk(Vtk),
+}
+
 /// Plot and log output of one run.
 pub struct Output {
-    plot: Option<Plot>,
+    plot: Option<PlotWriter>,
     log: Option<Log>,
     plot_level: Level,
     log_level: Level,
+    plot_stride: usize,
+    log_stride: usize,
     last: bool,
     must: bool,
 }
@@ -75,7 +128,32 @@ impl Output {
     /// Output for model `m`: the plot file (`<plotfile>` variables) at `plot`, the log file
     /// (`<logfile>` data records) at `log`.
     pub fn new(m: &Model, plot: Option<&Path>, log: Option<&Path>) -> Result<Output, String> {
+        Output::with_format(m, plot, PlotFormat::of_model(m)?, log)
+    }
+
+    /// Output as [`Output::new`], with the plot written in `format`. For VTK, `plot` names
+    /// the stem: `dir/run.vtk` writes `dir/run.0.vtk`, `dir/run.1.vtk`, ...
+    pub fn with_format(
+        m: &Model,
+        plot: Option<&Path>,
+        format: PlotFormat,
+        log: Option<&Path>,
+    ) -> Result<Output, String> {
         let ctrl = m.section("Control");
+        let stride = |name: &str| -> Result<usize, String> {
+            match ctrl.and_then(|c| c.child(name)) {
+                Some(n) => n
+                    .text
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&k| k >= 1)
+                    .ok_or_else(|| format!("<{name}> must be a positive integer")),
+                None => Ok(1),
+            }
+        };
+        let plot_stride = stride("plot_stride")?;
+        let log_stride = stride("output_stride")?;
         let level = |name: &str| -> Result<Level, String> {
             match ctrl.and_then(|c| c.child(name)) {
                 Some(n) => Level::parse(&n.text),
@@ -84,9 +162,10 @@ impl Output {
         };
         let plot_level = level("plot_level")?;
         let log_level = level("output_level")?;
-        let plot = match plot {
-            Some(p) => Some(Plot::new(m, p)?),
-            None => None,
+        let plot = match (plot, format) {
+            (Some(p), PlotFormat::Xplt) => Some(PlotWriter::Xplt(Plot::new(m, p)?)),
+            (Some(p), PlotFormat::Vtk) => Some(PlotWriter::Vtk(Vtk::new(m, p)?)),
+            (None, _) => None,
         };
         let log = match log {
             Some(p) => Some(Log::new(m, p)?),
@@ -97,6 +176,8 @@ impl Output {
             log,
             plot_level,
             log_level,
+            plot_stride,
+            log_stride,
             last: false,
             must: false,
         })
@@ -104,8 +185,10 @@ impl Output {
 
     /// whether the solver must record reaction forces for this output
     pub fn needs_reactions(&self) -> bool {
-        self.plot.as_ref().is_some_and(|p| p.needs_reactions())
-            || self.log.as_ref().is_some_and(|l| l.needs_reactions())
+        self.plot.as_ref().is_some_and(|p| match p {
+            PlotWriter::Xplt(p) => p.needs_reactions(),
+            PlotWriter::Vtk(v) => v.needs_reactions(),
+        }) || self.log.as_ref().is_some_and(|l| l.needs_reactions())
     }
 
     /// whether the next state is the last one / at a must point
@@ -118,12 +201,16 @@ impl Output {
     pub fn write_state(&mut self, s: &StaticSolver, step: usize) -> Result<(), String> {
         let (last, must) = (self.last, self.must);
         if let Some(p) = self.plot.as_mut() {
-            if self.plot_level.writes(step, last, must) {
-                p.write_state(s).map_err(|e| format!("plot file: {e}"))?;
+            if self.plot_level.writes(step, last, must, self.plot_stride) {
+                match p {
+                    PlotWriter::Xplt(p) => p.write_state(s),
+                    PlotWriter::Vtk(v) => v.write_state(s),
+                }
+                .map_err(|e| format!("plot file: {e}"))?;
             }
         }
         if let Some(l) = self.log.as_mut() {
-            if self.log_level.writes(step, last, must) {
+            if self.log_level.writes(step, last, must, self.log_stride) {
                 l.write_state(s, step)
                     .map_err(|e| format!("log file: {e}"))?;
             }
@@ -1517,6 +1604,251 @@ fn rigid_value(s: &StaticSolver, react: &Reactions, b: usize, f: &str) -> f64 {
             };
             v[i]
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// ASCII VTK plot output (FEBio's VTKPlotFile layout)
+
+/// VTK cell type of an element block
+fn vtk_cell_type(k: &ElemType) -> Result<u8, String> {
+    Ok(match k {
+        ElemType::Hex8 => 12,
+        ElemType::Tet4 => 10,
+        ElemType::Penta6 => 13,
+        ElemType::Pyra5 => 14,
+        ElemType::Hex20 => 25,
+        ElemType::Tet10 => 24,
+        ElemType::Penta15 => 26,
+        ElemType::Hex27 => 29,
+        o => return Err(format!("elements {o:?} cannot be written to VTK")),
+    })
+}
+
+/// VTK array name: FEBio's variable name with whitespace replaced by '_'
+fn vtk_name(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_whitespace() { '_' } else { c })
+        .collect()
+}
+
+struct Vtk {
+    /// file stem: states go to `stem.N.vtk`
+    stem: std::path::PathBuf,
+    /// variables written (nodal, then per-element), in `<plotfile>` order
+    vars: Vec<(Var, String)>,
+    domains: Vec<Domain>,
+    /// the time-independent part of every file: POINTS, CELLS, CELL_TYPES
+    mesh: String,
+    nelems: usize,
+    /// (file name, time) of the states written so far
+    series: Vec<(String, f64)>,
+}
+
+impl Vtk {
+    fn new(m: &Model, path: &Path) -> Result<Vtk, String> {
+        let stem = path.with_extension("");
+        let vars: Vec<(Var, String)> = plot_vars(m)
+            .into_iter()
+            .filter(|(v, _)| {
+                matches!(
+                    v,
+                    Var::Displacement | Var::Reaction | Var::Stress | Var::RelativeVolume
+                )
+            })
+            .collect();
+        let rb = rigid_bodies_of_materials(m);
+        let mut domains = Vec::new();
+        let mut cells: Vec<(u8, Vec<usize>)> = Vec::new();
+        for bi in m.domain_order() {
+            let b = &m.blocks[bi];
+            let ct = vtk_cell_type(&b.kind)?;
+            let mk = b
+                .material
+                .as_deref()
+                .and_then(|k| m.material_index(k))
+                .ok_or("element block without material")?;
+            domains.push(Domain::Solid {
+                block: bi,
+                body: rb[mk],
+            });
+            for e in 0..b.len() {
+                cells.push((ct, b.element(e).to_vec()));
+            }
+        }
+        for (_, set) in discrete_domains(m)? {
+            domains.push(Domain::Discrete);
+            for p in &set {
+                cells.push((3, p.to_vec())); // VTK_LINE
+            }
+        }
+        use std::fmt::Write as _;
+        let mut t = String::new();
+        let _ = writeln!(t, "POINTS {} float", m.nodes.len());
+        for x in &m.nodes {
+            let _ = writeln!(t, "{} {} {}", x[0], x[1], x[2]);
+        }
+        let size: usize = cells.iter().map(|(_, c)| c.len() + 1).sum();
+        let _ = writeln!(t, "\nCELLS {} {size}", cells.len());
+        for (_, c) in &cells {
+            let _ = write!(t, "{}", c.len());
+            for a in c {
+                let _ = write!(t, " {a}");
+            }
+            t.push('\n');
+        }
+        let _ = writeln!(t, "\nCELL_TYPES {}", cells.len());
+        for (ct, _) in &cells {
+            let _ = writeln!(t, "{ct}");
+        }
+        Ok(Vtk {
+            stem,
+            vars,
+            domains,
+            mesh: t,
+            nelems: cells.len(),
+            series: Vec::new(),
+        })
+    }
+
+    fn needs_reactions(&self) -> bool {
+        self.vars.iter().any(|(v, _)| *v == Var::Reaction)
+    }
+
+    fn write_state(&mut self, s: &StaticSolver) -> std::io::Result<()> {
+        let m = s.m;
+        let n = self.series.len();
+        let path = std::path::PathBuf::from(format!("{}.{n}.vtk", self.stem.display()));
+        let mut f = BufWriter::new(File::create(&path)?);
+        writeln!(f, "# vtk DataFile Version 3.0")?;
+        writeln!(f, "time {}", s.time)?;
+        writeln!(f, "ASCII")?;
+        writeln!(f, "DATASET UNSTRUCTURED_GRID")?;
+        f.write_all(self.mesh.as_bytes())?;
+        let zero = Reactions::default();
+        let react = s.react.as_ref().unwrap_or(&zero);
+        // nodal variables
+        let nodal: Vec<&(Var, String)> = self
+            .vars
+            .iter()
+            .filter(|(v, _)| v.info().0 == Class::Nodal)
+            .collect();
+        if !nodal.is_empty() {
+            writeln!(f, "\nPOINT_DATA {}", m.nodes.len())?;
+            for (v, name) in nodal {
+                writeln!(f, "VECTORS {} float", vtk_name(name))?;
+                for a in 0..m.nodes.len() {
+                    let u = match v {
+                        Var::Displacement => s.u[a],
+                        _ => react.node.get(a).copied().unwrap_or([0.0; 3]),
+                    };
+                    let u = f3(u);
+                    writeln!(f, "{} {} {}", u[0], u[1], u[2])?;
+                }
+            }
+        }
+        // per-element variables
+        let elem: Vec<&(Var, String)> = self
+            .vars
+            .iter()
+            .filter(|(v, _)| v.info().0 == Class::Domain)
+            .collect();
+        if !elem.is_empty() {
+            writeln!(f, "\nCELL_DATA {}", self.nelems)?;
+            writeln!(f, "SCALARS part_id int\nLOOKUP_TABLE default")?;
+            let mut sizes = Vec::with_capacity(self.domains.len());
+            for (k, d) in self.domains.iter().enumerate() {
+                let ne = match d {
+                    Domain::Solid { block, .. } => m.blocks[*block].len(),
+                    Domain::Discrete => 0,
+                };
+                sizes.push(ne);
+                for _ in 0..ne {
+                    writeln!(f, "{k}")?;
+                }
+            }
+            // spring cells: their sizes come from the mesh, after the solid domains
+            let nsolid: usize = sizes.iter().sum();
+            let nspring = self.nelems - nsolid;
+            let ndisc = self
+                .domains
+                .iter()
+                .filter(|d| matches!(d, Domain::Discrete))
+                .count();
+            if ndisc > 0 {
+                // every spring cell carries the index of its discrete domain
+                let sets = discrete_domains(m).map_err(std::io::Error::other)?;
+                let first = self.domains.len() - ndisc;
+                for (j, (_, set)) in sets.iter().enumerate() {
+                    for _ in 0..set.len() {
+                        writeln!(f, "{}", first + j)?;
+                    }
+                }
+            }
+            let avgs: Vec<Option<Vec<([f64; 6], f64)>>> = self
+                .domains
+                .iter()
+                .map(|d| match d {
+                    Domain::Solid { block, body: None } if s.steps.is_empty() => {
+                        Some(vec![([0.0; 6], 1.0); m.blocks[*block].len()])
+                    }
+                    Domain::Solid { block, body: None } => s.element_averages(*block),
+                    _ => None,
+                })
+                .collect();
+            for (v, name) in elem {
+                match v {
+                    Var::Stress => writeln!(f, "TENSORS {} float", vtk_name(name))?,
+                    _ => writeln!(f, "SCALARS {} float\nLOOKUP_TABLE default", vtk_name(name))?,
+                }
+                for (k, d) in self.domains.iter().enumerate() {
+                    if let Domain::Discrete = d {
+                        continue;
+                    }
+                    for e in 0..sizes[k] {
+                        let (sg, j) = match (&avgs[k], d) {
+                            (Some(a), _) => (a[e].0, a[e].1),
+                            // rigid elements: no stress, J = 1
+                            _ => ([0.0; 6], 1.0),
+                        };
+                        let c = sg.map(|x| x as f32);
+                        match v {
+                            // FEBio's MAT3FS order xx yy zz xy yz xz, as a full 3x3 tensor
+                            Var::Stress => writeln!(
+                                f,
+                                "{} {} {}\n{} {} {}\n{} {} {}\n",
+                                c[0], c[3], c[5], c[3], c[1], c[4], c[5], c[4], c[2]
+                            )?,
+                            _ => writeln!(f, "{}", j as f32)?,
+                        }
+                    }
+                }
+                // springs: zero, as FEBio pads domains without the variable
+                for _ in 0..nspring {
+                    match v {
+                        Var::Stress => writeln!(f, "0 0 0\n0 0 0\n0 0 0\n")?,
+                        _ => writeln!(f, "0")?,
+                    }
+                }
+            }
+        }
+        f.flush()?;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.series.push((name, s.time));
+        // ParaView time series file, rewritten after every state
+        let mut j = String::from("{\n  \"file-series-version\": \"1.0\",\n  \"files\": [\n");
+        for (i, (n, t)) in self.series.iter().enumerate() {
+            let sep = if i + 1 < self.series.len() { "," } else { "" };
+            j.push_str(&format!(
+                "    {{ \"name\": \"{n}\", \"time\": {t} }}{sep}\n"
+            ));
+        }
+        j.push_str("  ]\n}\n");
+        std::fs::write(format!("{}.vtk.series", self.stem.display()), j)?;
+        Ok(())
     }
 }
 

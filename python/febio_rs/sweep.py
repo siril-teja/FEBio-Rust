@@ -16,7 +16,7 @@ def grid(params):
 
 
 def sweep(feb, cases, workdir, threads=1, jobs=None, solver="rust", febio=None, timeout=None,
-          engine="auto"):
+          engine="auto", plot=False, plot_format=None):
     """Run one copy of `feb` per case, `jobs` at a time, each on `threads` threads.
 
     cases    list of {path: value} edits (see febio_rs.set_values), e.g. from grid();
@@ -25,6 +25,9 @@ def sweep(feb, cases, workdir, threads=1, jobs=None, solver="rust", febio=None, 
     jobs     concurrent runs (default: CPU count // threads, at least 1)
     engine   as in febio_rs.run: "auto" (default; the Rust core in this process where it
              applies, runs in threads with the GIL released), "core" or "febio"
+    plot     Rust core: write a plot file per case (default False: batch runs keep only the
+             text log; qoi() comes from the solver in double precision). febio4 always
+             writes the model's plot file. plot_format as in febio_rs.run.
     Returns the Results in case order. Each run is deterministic, so the results do not
     depend on jobs or on scheduling.
     """
@@ -38,7 +41,8 @@ def sweep(feb, cases, workdir, threads=1, jobs=None, solver="rust", febio=None, 
         os.makedirs(d, exist_ok=True)
         dst = os.path.join(d, name)
         set_values(feb, dst, cases[i])
-        return run(dst, febio=febio, solver=solver, threads=threads, timeout=timeout, engine=engine)
+        return run(dst, febio=febio, solver=solver, threads=threads, timeout=timeout, engine=engine,
+                   plot=plot, plot_format=plot_format)
 
     with ThreadPoolExecutor(max_workers=jobs) as ex:
         return list(ex.map(one, range(len(cases))))

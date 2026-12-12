@@ -15,6 +15,8 @@ use std::path::Path;
 /// everything `solve` hands back, built without the GIL
 struct Outcome {
     error: Option<String>,
+    /// plot format written ("xplt" / "vtk"), None without a plot file
+    plot_format: Option<&'static str>,
     neq: usize,
     node_ids: Vec<i64>,
     u: Vec<f64>,
@@ -32,6 +34,7 @@ fn run(
     text: Option<String>,
     threads: usize,
     plot: Option<String>,
+    plot_format: Option<String>,
     log: Option<String>,
 ) -> Result<Outcome, String> {
     let m = match (path, text) {
@@ -41,10 +44,20 @@ fn run(
     };
     let t0 = std::time::Instant::now();
     let mut s = StaticSolver::new(&m, threads.max(1))?;
+    use febio_core::output::{Output, PlotFormat};
+    let format = match plot_format.as_deref() {
+        Some(f) => PlotFormat::parse(f)?,
+        None => PlotFormat::of_model(&m)?,
+    };
+    let written = plot.as_ref().map(|_| match format {
+        PlotFormat::Xplt => "xplt",
+        PlotFormat::Vtk => "vtk",
+    });
     if plot.is_some() || log.is_some() {
-        let o = febio_core::output::Output::new(
+        let o = Output::with_format(
             &m,
             plot.as_deref().map(Path::new),
+            format,
             log.as_deref().map(Path::new),
         )?;
         s.output = Some(Box::new(o));
@@ -65,6 +78,7 @@ fn run(
         .collect();
     Ok(Outcome {
         error,
+        plot_format: written,
         neq: s.neq,
         node_ids: m.node_ids.clone(),
         u: s.u.iter().flatten().copied().collect(),
@@ -101,31 +115,36 @@ fn nx3<'py>(py: Python<'py>, v: Vec<f64>) -> PyResult<Bound<'py, PyArray2<f64>>>
 /// path / text   the .feb file, or its text (exactly one)
 /// threads       worker threads (results do not depend on it)
 /// plot, log     write FEBio's plot file / the log file's data records there
+/// plot_format   "xplt" or "vtk" (ASCII, plot names the stem); None: the model's
+///               `<plotfile type>`
 ///
-/// Returns a dict: ok, error, equations, elapsed (s), node_ids (n), x0 (n x 3),
+/// Returns a dict: ok, error, equations, elapsed (s), plot_format ("xplt", "vtk" or None),
+/// node_ids (n), x0 (n x 3),
 /// u (n x 3, final displacements), steps (list of dict(time, iterations, reformations,
 /// rhs_evaluations, augmentations, retries)), rigid (list of dict(id, position, q)),
 /// qoi (dict(rom_deg={id: deg}, idp={material: mean pressure}, facet_force={surface: |F|})).
 /// A run that stops early (no convergence) returns ok=False with the state reached;
 /// errors in the input raise ValueError.
 #[pyfunction]
-#[pyo3(signature = (path=None, *, text=None, threads=1, plot=None, log=None))]
+#[pyo3(signature = (path=None, *, text=None, threads=1, plot=None, plot_format=None, log=None))]
 fn solve<'py>(
     py: Python<'py>,
     path: Option<String>,
     text: Option<String>,
     threads: usize,
     plot: Option<String>,
+    plot_format: Option<String>,
     log: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let o = py
-        .detach(|| run(path, text, threads, plot, log))
+        .detach(|| run(path, text, threads, plot, plot_format, log))
         .map_err(PyValueError::new_err)?;
     let d = PyDict::new(py);
     d.set_item("ok", o.error.is_none())?;
     d.set_item("error", o.error)?;
     d.set_item("equations", o.neq)?;
     d.set_item("elapsed", o.elapsed)?;
+    d.set_item("plot_format", o.plot_format)?;
     d.set_item("node_ids", o.node_ids.into_pyarray(py))?;
     d.set_item("x0", nx3(py, o.x0)?)?;
     d.set_item("u", nx3(py, o.u)?)?;
