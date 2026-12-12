@@ -12,6 +12,11 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.4.1] - 2026-12-12
+
+### Documentation
+- ROADMAP 6.9 (parse a model once per sweep) closed as not worthwhile: per-case setup is 0.28 s of a 63 s run on Finley 59F L4–L5 and 0.91 s of 641 s on L1–L5, and the parsed model is ~5 MB of a ~450 MB run.
+
 ## [3.4.0] - 2026-12-12
 
 ### Added
