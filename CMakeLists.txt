@@ -3,7 +3,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 project(FEBio)
-set(FEBIO_LIBS FEBioLib FEBioMech FEBioMix FECore NumCore FEAMR FEBioPlot FEBioXML)
+set(FEBIO_LIBS FEBioLib FEBioMech FEBioMix FECore NumCore FEBioPlot FEBioXML)
 set(STATIC_FEBIO_LIBS febcode)
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
@@ -117,18 +117,6 @@ if(USE_SUPERLU_MT)
 	endif()
 endif()
 
-if(USE_MMG)
-	if(NOT EXISTS ${MMG_LIB})
-		message(SEND_ERROR "Could not find MMG library. Check MMG_LIB.")
-	endif()
-    if(NOT EXISTS ${MMGS_LIB})
-		message(SEND_ERROR "Could not find MMGS library. Check MMGS_LIB.")
-	endif()
-	if(NOT EXISTS ${MMG_INC}/mmg/libmmg.h)
-		message(SEND_ERROR "Could not find libmmg.h. Check MMG_INC.")
-	endif()
-endif()
-
 
 
 if(USE_ZLIB)
@@ -214,7 +202,6 @@ if(WIN32)
     target_compile_options(febiomech PRIVATE /openmp)
     target_compile_options(febiomix PRIVATE /openmp)
     target_compile_options(fecore PRIVATE /openmp)
-    target_compile_options(feamr PRIVATE /openmp)
     target_compile_options(febioplot PRIVATE /openmp)
     target_compile_options(febioxml PRIVATE /openmp)
 endif()
@@ -413,13 +400,6 @@ if (APPLE)
   target_link_libraries(numcore PRIVATE "-framework Accelerate")
 endif()
 
-# Link MMG
-if(USE_MMG)
-	target_include_directories(feamr PRIVATE ${MMG_INC})
-    target_compile_definitions(feamr PRIVATE HAS_MMG)
-    target_link_libraries(feamr PRIVATE ${MMG_LIB} ${MMGS_LIB})
-endif()
-
 # Link ZLIB
 if(USE_ZLIB)
     target_include_directories(febioplot PRIVATE ${ZLIB_INCLUDE_DIR})
@@ -429,7 +409,6 @@ endif()
 
 # Extra Includes
 target_include_directories(numcore PRIVATE ${EXTRA_INC})
-target_include_directories(feamr PRIVATE ${EXTRA_INC})
 target_include_directories(febiolib PRIVATE ${EXTRA_INC})
 
 # FEBio-Rust version (VERSION file, bumped by every pull request; see CHANGELOG.md)
@@ -452,11 +431,10 @@ endif()
 target_link_libraries(numcore PRIVATE fecore)
 target_link_libraries(febioxml PRIVATE fecore)
 target_link_libraries(febioplot PRIVATE fecore)
-target_link_libraries(feamr PRIVATE fecore)
-target_link_libraries(febiomech PRIVATE fecore feamr)
+target_link_libraries(febiomech PRIVATE fecore)
 
 target_link_libraries(febiomix PRIVATE febiomech fecore)
-target_link_libraries(febiolib PRIVATE febioplot febiomech febiomix febioxml numcore feamr fecore)
+target_link_libraries(febiolib PRIVATE febioplot febiomech febiomix febioxml numcore fecore)
 
 # pull febcode into FECore
 target_link_libraries(fecore PRIVATE febcode)
@@ -475,7 +453,6 @@ else()
         target_link_libraries(febioplot PRIVATE -static-libstdc++ -static-libgcc)
         target_link_libraries(febiomix PRIVATE -static-libstdc++ -static-libgcc)
         target_link_libraries(febiomech PRIVATE -static-libstdc++ -static-libgcc)
-        target_link_libraries(feamr PRIVATE -static-libstdc++ -static-libgcc)
         target_link_libraries(febiolib PRIVATE -static-libstdc++ -static-libgcc stdc++fs)
         target_link_libraries(fecore PRIVATE -static-libstdc++ -static-libgcc stdc++fs)
         
@@ -492,14 +469,14 @@ endif()
 
 #### Set up installation #####
 install(TARGETS febio4 numcore febioxml febioplot
-    febiomech febiomix feamr fecore febiolib
+    febiomech febiomix fecore febiolib
     RUNTIME DESTINATION bin
     LIBRARY DESTINATION lib
     ARCHIVE DESTINATION lib
     )
 
 install(DIRECTORY 
-    FEBio NumCore FECore FEAMR FEBioLib FEBioMech FEBioMix FEBioPlot FEBioXML
+    FEBio NumCore FECore FEBioLib FEBioMech FEBioMix FEBioPlot FEBioXML
     DESTINATION include
     FILES_MATCHING PATTERN "*.h*"
     )

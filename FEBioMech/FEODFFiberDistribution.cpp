@@ -33,8 +33,8 @@ SOFTWARE.*/
 #include <FECore/FEModel.h>
 #include <FECore/FEDomain.h>
 #include <FECore/FENode.h>
-#include <FEAMR/sphericalHarmonics.h>
-#include <FEAMR/SpherePointsGenerator.h>
+#include "sphericalHarmonics.h"
+#include "SpherePointsGenerator.h"
 #include <FECore/Timer.h>
 #include <iostream>
 

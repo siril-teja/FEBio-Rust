@@ -42,25 +42,3 @@ void FEBiphasicModule::InitModel(FEModel* fem)
 	int varQ = dofs.AddVariable("shell fluid pressure");
 	dofs.SetDOFName(varQ, 0, "q");
 }
-
-//=============================================================================
-FEBiphasicSoluteModule::FEBiphasicSoluteModule() {}
-
-void FEBiphasicSoluteModule::InitModel(FEModel* fem)
-{
-	FEBiphasicModule::InitModel(fem);
-
-	// Allocate degrees of freedom
-	// (We start with zero concentration degrees of freedom)
-	DOFS& dofs = fem->GetDOFS();
-	int varC = dofs.AddVariable("concentration", VAR_ARRAY);
-	int varD = dofs.AddVariable("shell concentration", VAR_ARRAY);
-}
-
-//=============================================================================
-FEMultiphasicModule::FEMultiphasicModule() {}
-
-void FEMultiphasicModule::InitModel(FEModel* fem)
-{
-	FEBiphasicSoluteModule::InitModel(fem);
-}

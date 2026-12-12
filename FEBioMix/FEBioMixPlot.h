@@ -31,6 +31,15 @@ SOFTWARE.*/
 #include <FECore/FEElement.h>
 #include <FECore/units.h>
 
+//-----------------------------------------------------------------------------
+//! pressure stabilization factor tau
+class FEPlotPressureStabilization : public FEPlotDomainData
+{
+public:
+	FEPlotPressureStabilization(FEModel* pfem) : FEPlotDomainData(pfem, PLT_FLOAT, FMT_ITEM) {}
+	bool Save(FEDomain& dom, FEDataStream& a);
+};
+
 //=============================================================================
 //                         S U R F A C E   D A T A
 //=============================================================================
@@ -72,15 +81,6 @@ public:
 //=============================================================================
 
 //-----------------------------------------------------------------------------
-//! Specific strain energy
-class FEPlotMPSpecificStrainEnergy : public FEPlotDomainData
-{
-public:
-    FEPlotMPSpecificStrainEnergy(FEModel* pfem) : FEPlotDomainData(pfem, PLT_FLOAT, FMT_ITEM) { SetUnits(UNIT_SPECIFIC_ENERGY); }
-    bool Save(FEDomain& dom, FEDataStream& a);
-};
-
-//-----------------------------------------------------------------------------
 //! Actual fluid pressure
 class FEPlotActualFluidPressure : public FEPlotDomainData
 {
@@ -117,99 +117,6 @@ public:
 };
 
 //-----------------------------------------------------------------------------
-//! Actual solute concentration
-class FEPlotActualSoluteConcentration : public FEPlotDomainData
-{
-public:
-	FEPlotActualSoluteConcentration(FEModel* pfem);
-	bool Save(FEDomain& dom, FEDataStream& a);
-protected:
-	vector<int>	m_sol;
-};
-
-//-----------------------------------------------------------------------------
-//! Actual solute concentration
-class FEPlotPartitionCoefficient : public FEPlotDomainData
-{
-public:
-    FEPlotPartitionCoefficient(FEModel* pfem);
-    bool Save(FEDomain& dom, FEDataStream& a);
-protected:
-    vector<int>    m_sol;
-};
-
-//-----------------------------------------------------------------------------
-//! Solute flux (for biphasic solute problems)
-class FEPlotSoluteFlux : public FEPlotDomainData
-{
-public:
-	FEPlotSoluteFlux(FEModel* pfem);
-	bool Save(FEDomain& dom, FEDataStream& a);
-
-protected:
-	vector<int>	m_sol;
-};
-
-//-----------------------------------------------------------------------------
-//! Solute volumetric flux
-class FEPlotSoluteVolumetricFlux : public FEPlotDomainData
-{
-public:
-    FEPlotSoluteVolumetricFlux(FEModel* pfem);
-    bool Save(FEDomain& dom, FEDataStream& a);
-    
-protected:
-    vector<int>    m_sol;
-};
-
-//-----------------------------------------------------------------------------
-//! Osmolarity
-class FEPlotOsmolarity : public FEPlotDomainData
-{
-public:
-    FEPlotOsmolarity(FEModel* pfem) : FEPlotDomainData(pfem, PLT_FLOAT, FMT_ITEM) { SetUnits(UNIT_CONCENTRATION); }
-    bool Save(FEDomain& dom, FEDataStream& a);
-};
-
-//-----------------------------------------------------------------------------
-class FEPlotSBMConcentration : public FEPlotDomainData
-{
-public:
-	FEPlotSBMConcentration(FEModel* pfem);
-	bool Save(FEDomain& dom, FEDataStream& a);
-protected:
-	vector<int>	m_sbm;
-};
-
-//-----------------------------------------------------------------------------
-class FEPlotSBMArealConcentration : public FEPlotDomainData
-{
-public:
-    FEPlotSBMArealConcentration(FEModel* pfem);
-    bool Save(FEDomain& dom, FEDataStream& a);
-protected:
-    vector<int>    m_sbm;
-};
-
-//-----------------------------------------------------------------------------
-//! Electric potential
-class FEPlotElectricPotential : public FEPlotDomainData
-{
-public:
-	FEPlotElectricPotential(FEModel* pfem) : FEPlotDomainData(pfem, PLT_FLOAT, FMT_ITEM) { SetUnits(UNIT_VOLTAGE); }
-	bool Save(FEDomain& dom, FEDataStream& a);
-};
-
-//-----------------------------------------------------------------------------
-//! Current density
-class FEPlotCurrentDensity : public FEPlotDomainData
-{
-public:
-	FEPlotCurrentDensity(FEModel* pfem) : FEPlotDomainData(pfem, PLT_VEC3F, FMT_ITEM) { SetUnits(UNIT_CURRENT_DENSITY); }
-	bool Save(FEDomain& dom, FEDataStream& a);
-};
-
-//-----------------------------------------------------------------------------
 //! Referential solid volume fraction
 class FEPlotReferentialSolidVolumeFraction : public FEPlotDomainData
 {
@@ -237,24 +144,6 @@ public:
 };
 
 //-----------------------------------------------------------------------------
-//! Fixed charge density
-class FEPlotFixedChargeDensity : public FEPlotDomainData
-{
-public:
-    FEPlotFixedChargeDensity(FEModel* pfem) : FEPlotDomainData(pfem, PLT_FLOAT, FMT_ITEM) { SetUnits(UNIT_CONCENTRATION); }
-	bool Save(FEDomain& dom, FEDataStream& a);
-};
-
-//-----------------------------------------------------------------------------
-//! Referential fixed charge density
-class FEPlotReferentialFixedChargeDensity : public FEPlotDomainData
-{
-public:
-	FEPlotReferentialFixedChargeDensity(FEModel* pfem) : FEPlotDomainData(pfem, PLT_FLOAT, FMT_ITEM) { SetUnits(UNIT_CONCENTRATION); }
-	bool Save(FEDomain& dom, FEDataStream& a);
-};
-
-//-----------------------------------------------------------------------------
 //! Nodal effective fluid pressures
 class FEPlotEffectiveFluidPressure : public FEPlotDomainData
 {
@@ -273,72 +162,11 @@ public:
 };
 
 //-----------------------------------------------------------------------------
-//! Nodal effective solute concentrations (for biphasic-solute problems)
-class FEPlotEffectiveSoluteConcentration : public FEPlotDomainData
-{
-public:
-	FEPlotEffectiveSoluteConcentration(FEModel* pfem);
-	bool Save(FEDomain& m, FEDataStream& a);
-protected:
-	vector<int>	m_sol;
-};
-
-//-----------------------------------------------------------------------------
-//! Nodal effective solute concentrations (for biphasic-solute problems)
-class FEPlotEffectiveShellSoluteConcentration : public FEPlotDomainData
-{
-public:
-	FEPlotEffectiveShellSoluteConcentration(FEModel* pfem);
-	bool SetFilter(const char* sz);
-	bool SetFilter(int nsol);
-	bool Save(FEDomain& m, FEDataStream& a);
-protected:
-	int			m_nsol;
-};
-
-//-----------------------------------------------------------------------------
-//! Receptor-ligand complex concentration
-class FEPlotReceptorLigandConcentration : public FEPlotDomainData
-{
-public:
-    FEPlotReceptorLigandConcentration(FEModel* pfem) : FEPlotDomainData(pfem, PLT_FLOAT, FMT_ITEM) { SetUnits(UNIT_DENSITY); }
-	bool Save(FEDomain& dom, FEDataStream& a);
-};
-
-//-----------------------------------------------------------------------------
-//! Base class for solid-bound molecule referential apparent density
-class FEPlotSBMRefAppDensity : public FEPlotDomainData
-{
-public:
-	FEPlotSBMRefAppDensity(FEModel* pfem);
-	bool Save(FEDomain& dom, FEDataStream& a);
-protected:
-	vector<int>	m_sbm;
-};
-
-//-----------------------------------------------------------------------------
 //! effective elasticity
 class FEPlotEffectiveElasticity : public FEPlotDomainData
 {
 public:
 	FEPlotEffectiveElasticity(FEModel* pfem) : FEPlotDomainData(pfem, PLT_TENS4FS, FMT_ITEM) { SetUnits(UNIT_PRESSURE); }
-	bool Save(FEDomain& dom, FEDataStream& a);
-};
-
-//-----------------------------------------------------------------------------
-//! Osmotic coefficient
-class FEPlotOsmoticCoefficient : public FEPlotDomainData
-{
-public:
-    FEPlotOsmoticCoefficient(FEModel* pfem) : FEPlotDomainData(pfem, PLT_FLOAT, FMT_ITEM){}
-    bool Save(FEDomain& dom, FEDataStream& a);
-};
-
-//! pressure stabilization factor tau
-class FEPlotPressureStabilization : public FEPlotDomainData
-{
-public:
-	FEPlotPressureStabilization(FEModel* pfem) : FEPlotDomainData(pfem, PLT_FLOAT, FMT_ITEM) {}
 	bool Save(FEDomain& dom, FEDataStream& a);
 };
 
@@ -394,18 +222,5 @@ class FEPlotFluidLoadSupport : public FEPlotSurfaceData
 public:
     FEPlotFluidLoadSupport(FEModel* pfem) : FEPlotSurfaceData(pfem, PLT_FLOAT, FMT_REGION){}
     bool Save(FESurface& surf, FEDataStream& a);
-};
-
-//-----------------------------------------------------------------------------
-//! concentration gap
-//!
-class FEPlotConcentrationGap : public FEPlotSurfaceData
-{
-public:
-    FEPlotConcentrationGap(FEModel* pfem);
-    bool Save(FESurface& surf, FEDataStream& a);
-
-protected:
-    vector<int>    m_sol;
 };
 

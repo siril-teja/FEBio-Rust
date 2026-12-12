@@ -29,7 +29,6 @@ SOFTWARE.*/
 #include "stdafx.h"
 #include "FECore/FECore.h"
 #include "NumCore/NumCore.h"
-#include "FEAMR/FEAMR.h"
 #include "FEBioMech/FEBioMechModule.h"
 #include "FEBioMix/FEBioMix.h"
 #include "febio.h"
@@ -55,7 +54,6 @@ void InitLibrary()
 	REGISTER_FECORE_CLASS(FEBioTestSuiteTask, "test");
 
 	FECore::InitModule();
-	FEAMR::InitModule();
 	NumCore::InitModule();
 	FEBioMech::InitModule();
 	FEBioMix::InitModule();

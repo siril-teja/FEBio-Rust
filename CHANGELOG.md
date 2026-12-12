@@ -12,6 +12,19 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.0.0] - 2026-12-12
+
+### Removed (breaking)
+- **The C++ host is trimmed to solid mechanics and biphasic.** About 48,000 lines are removed.
+  - **FEAMR** (adaptive meshing): mesh refinement, erosion and MMG remeshing adaptors. `<MeshAdaptor>` sections are no longer read. The two spherical-harmonics helpers used by the ODF fiber distribution moved into FEBioMech (without the optional MMG path).
+  - **FEBioMix solute, triphasic and multiphasic mixtures and chemical reactions:** the `solute` and `multiphasic` modules, 144 source files. Kept: the `biphasic` module (materials, permeabilities, solvent supply, fluid-pressure BCs and loads, biphasic shells) and the biphasic contact interfaces, including `sliding2` used by the published spine models.
+  - The CMake `USE_MMG` option.
+  - Upstream release infrastructure: `infrastructure/` (Docker, AWS and Packer images), `docker-compose.yml`, the `ci/common` submodule (upstream CI scripts, unused here) and `CppProperties.json`.
+- Issue templates renamed to plain ASCII file names.
+
+### Validation
+All 17 PARDISO-vs-Rust regression models pass on the trimmed build. They include biphasic (`fsu_biphasic`), `sliding2`, shells, prestrain and Lagrange multipliers, with identical iterations and unchanged differences.
+
 ## [2.0.5] - 2026-12-12
 
 ### Tests

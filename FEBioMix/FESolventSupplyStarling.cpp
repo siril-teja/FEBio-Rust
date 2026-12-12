@@ -31,7 +31,6 @@ SOFTWARE.*/
 #include <iostream>
 #include <cstdlib>
 #include "FESolventSupplyStarling.h"
-#include "FESolutesMaterialPoint.h"
 #include "FECore/FEModel.h"
 
 // define the material parameters
@@ -67,22 +66,12 @@ FESolventSupplyStarling::FESolventSupplyStarling(FEModel* pfem) : FESolventSuppl
 double FESolventSupplyStarling::Supply(FEMaterialPoint& mp)
 {
 	FEBiphasicMaterialPoint& ppt = *mp.ExtractData<FEBiphasicMaterialPoint>();
-	FESolutesMaterialPoint* mpt = mp.ExtractData<FESolutesMaterialPoint>();
 
 	// evaluate solvent supply from pressure drop
     double kp = m_kp(mp);
     double pv = m_pv(mp);
 	double phiwhat = kp*(pv - ppt.m_p);
-	
-	// evaluate solvent supply from concentration drop
-	if (mpt) {
-		int nsol = mpt->m_nsol;
-		for (int isol=0; isol<nsol; ++isol) {
-            double qc = m_qc[isol](mp);
-            double cv = m_cv[isol](mp);
-			phiwhat += qc*(cv - mpt->m_c[isol]);
-		}
-	}
+
 	
 	return phiwhat;
 }
@@ -107,11 +96,7 @@ double FESolventSupplyStarling::Tangent_Supply_Pressure(FEMaterialPoint &mp)
 //! Tangent of solvent supply with respect to concentration
 double FESolventSupplyStarling::Tangent_Supply_Concentration(FEMaterialPoint &mp, const int isol)
 {
-	FESolutesMaterialPoint& mpt = *mp.ExtractData<FESolutesMaterialPoint>();
-	if (isol < mpt.m_nsol) {
-		return -m_qc[isol](mp);
-	}
-	
+	// no solutes in this build (solid mechanics and biphasic only)
 	return 0;
 }
 
