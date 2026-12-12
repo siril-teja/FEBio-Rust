@@ -1,6 +1,6 @@
 # febio_rs: Python driver
 
-Runs the `febio4` executable of this repository and reads its results. Standard library only (Python ≥ 3.8).
+Runs the `febio4` executable of this repository, or the Rust FE core in-process (`febio_rs.core`), and reads the results. Standard library only (Python ≥ 3.8), except `febio_rs.core`, which needs NumPy and the built extension.
 
 ```python
 import sys; sys.path.insert(0, "python")   # or: export PYTHONPATH=python
@@ -36,4 +36,29 @@ results = fr.sweep("model.feb", cases, "runs", threads=4, jobs=8)   # Results in
   - need `stress` and `contact force` in the model's plot file, and rigid-body rotations (`qx;qy;qz;qw`) in the log;
   - see `febio_rs/qoi.py`.
 - **Command line:** `python -m febio_rs run model.feb --solver rust --threads 4 --qoi` prints the summary as JSON.
-- **Tests:** `python3 -m unittest discover -s python/tests`. The run tests need `febio4`.
+## Rust core in-process (`febio_rs.core`)
+
+The PyO3 extension `febio_rs._core` (crate `rust/febio_py`) runs the Rust static solver inside Python. No `febio4` and no subprocess are involved.
+
+```python
+from febio_rs import core
+core.build()                     # once (or: python -m febio_rs build-core); needs cargo
+r = core.solve("model.feb", threads=4, check=True)
+r.u, r.x0, r.node_ids            # NumPy: final displacements (n x 3), coordinates, node ids
+r.steps                          # per step: time, iterations, reformations, rhs_evaluations, ...
+r.rigid                          # per rigid body: id, position, quaternion
+r.qoi()                          # ROM, IDP, facet force in double precision
+r.plot(), r.data()               # FEBio plot file and log data records (<stem>.xplt / .log)
+info = core.read("model.feb")    # nodes, materials, surfaces, node sets
+
+# sweeps in threads of one process (the solver releases the GIL)
+rs = fr.sweep("model.feb", cases, "runs", threads=2, jobs=4, engine="core")
+```
+
+- **Determinism:** results are bitwise identical for any `threads` and any scheduling, and identical to `rust/febio_core/examples/solve`.
+- **Options:**
+  - `plot=False` / `log=False` skip the files; a path writes them there.
+  - `run --engine core` on the command line.
+- **Coverage:** the Rust core's feature set (ROADMAP Phase 4). Models outside it raise `ValueError` with the reason; use `febio_rs.run` for those.
+
+- **Tests:** `python3 -m unittest discover -s python/tests`. The run tests need `febio4`; the core tests need the built extension.

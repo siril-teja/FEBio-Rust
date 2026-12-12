@@ -76,5 +76,73 @@ class TestRun(unittest.TestCase):
                 fr.run(bad, workdir=d, check=True)
 
 
+try:
+    from febio_rs import core
+    CORE = core.available()
+except ImportError:  # NumPy missing
+    CORE = False
+
+
+@unittest.skipUnless(CORE, "febio_rs._core not built (python -m febio_rs build-core)")
+class TestCore(unittest.TestCase):
+    def test_solve_arrays_files_and_thread_independence(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            feb = make_model(d)
+            a = core.solve(feb, threads=1, workdir=os.path.join(d, "a"), check=True)
+            b = core.solve(feb, threads=3, workdir=os.path.join(d, "b"))
+            info = core.read(feb)
+            n = len(info["node_ids"])
+            self.assertEqual(a.u.shape, (n, 3))
+            self.assertEqual(a.x0.shape, (n, 3))
+            self.assertTrue(np.array_equal(a.node_ids, info["node_ids"]))
+            self.assertEqual(len(a.steps), 2)
+            self.assertGreater(a.summary()["iterations"], 0)
+            self.assertGreater(np.abs(a.u).max(), 0.0)
+            # bitwise equal for 1 and 3 threads
+            self.assertTrue(np.array_equal(a.u, b.u))
+            self.assertEqual(a.steps, b.steps)
+            # FEBio plot file: initial state + 2 steps, last displacement = u (float32)
+            p = a.plot(last_only=False)
+            self.assertEqual(len(p.states), 3)
+            self.assertEqual(p.states, b.plot(last_only=False).states)
+            self.assertIn("displacement", [v[0] for v in p.vars])
+
+    def test_text_input_errors_and_failure(self):
+        with tempfile.TemporaryDirectory() as d:
+            feb = make_model(d)
+            text = open(feb).read()
+            r = core._module().solve(text=text, threads=2)
+            self.assertTrue(r["ok"])
+            with self.assertRaises(ValueError):
+                core.solve(os.path.join(d, "missing.feb"))
+            with self.assertRaises(ValueError):
+                core._module().solve(text="<febio_spec version='4.0'><Nonsense/></febio_spec>")
+
+    def test_core_sweep_in_threads(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            feb = make_model(d, steps=2)
+            cases = fr.grid({"Control/time_steps": [1, 2]})
+            par = fr.sweep(feb, cases, os.path.join(d, "par"), threads=1, jobs=2, engine="core")
+            seq = fr.sweep(feb, cases, os.path.join(d, "seq"), threads=2, jobs=1, engine="core")
+            self.assertTrue(all(r.ok for r in par + seq))
+            self.assertEqual([len(r.steps) for r in par], [1, 2])
+            for x, y in zip(par, seq):
+                self.assertTrue(np.array_equal(x.u, y.u))
+
+    @unittest.skipIf(FEBIO is None, "febio4 not found")
+    def test_matches_febio4(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            feb = make_model(d)
+            c = core.solve(feb, threads=2, workdir=os.path.join(d, "core"), check=True)
+            f = fr.run(feb, solver="rust", threads=2, workdir=os.path.join(d, "febio"), check=True)
+            self.assertEqual(c.summary()["iterations"], f.summary()["iterations"])
+            uc = np.array(next(iter(c.plot().last["displacement"].values())))
+            uf = np.array(next(iter(f.plot().last["displacement"].values())))
+            self.assertLess(np.abs(uc - uf).max(), 1e-6 * np.abs(uf).max())
+
+
 if __name__ == "__main__":
     unittest.main()

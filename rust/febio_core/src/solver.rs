@@ -899,6 +899,9 @@ impl<'a> StaticSolver<'a> {
             }
             rlm.push(lm);
         }
+        if neq == 0 {
+            return Err("the model has no equations (no free degrees of freedom)".into());
+        }
         let rprev = rigid.bodies.iter().map(|b| (b.rt, b.q)).collect();
         // contact: auto penalties and the initial projection (Activate)
         let mut sliding = SlidingInterface::from_model(m)?;

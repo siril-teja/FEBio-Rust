@@ -42,6 +42,7 @@ jobs:
             ~/.cargo/git
             rust/febio_rs_solver/target
             rust/febio_core/target
+            rust/febio_py/target
           key: cargo-v3-crate-${{ github.sha }}
           restore-keys: cargo-v3-crate-
       - name: Format
@@ -64,6 +65,19 @@ jobs:
           cargo fmt --check
           cargo clippy --release --all-targets -- -D clippy::correctness -D clippy::suspicious
           FINLEY_FEB_DIR="$RUNNER_TEMP/finley/src" cargo test --release
+      - uses: actions/setup-python@v5
+        if: github.event_name != 'push'
+        with:
+          python-version: '3.12'
+      - name: Python bindings (PyO3; fmt, clippy, build, febio_rs.core tests)
+        if: github.event_name != 'push'
+        working-directory: rust/febio_py
+        run: |
+          cargo fmt --check
+          cargo clippy --release -- -D clippy::correctness -D clippy::suspicious
+          python -m pip install -q numpy
+          cd ../../python && python -m febio_rs build-core
+          python -m unittest discover -s tests -k TestCore -v
 
   febio:
     name: FEBio build + PARDISO-vs-Rust regression
