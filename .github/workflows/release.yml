@@ -77,12 +77,9 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "release $tag exists: nothing to do"; exit 0
           fi
-          # tags for earlier versions (installable by tag, built from source)
-          bash ci/dist/backfill_tags.sh "$GITHUB_SHA"
           if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-            git tag "$tag" "$GITHUB_SHA"
+            git tag "$tag" "$GITHUB_SHA" && git push -q origin "$tag"
           fi
-          git push -q origin --tags
           gh release create "$tag" dist/* --title "FEBio-Rust $V" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag --latest
 
   verify:

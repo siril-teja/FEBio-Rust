@@ -25,7 +25,7 @@ FEBio-Rust is a solid-mechanics fork of [FEBio](https://github.com/febiosoftware
 
 ## Installation
 
-Every merge into `main` is a numbered release (`VERSION`, [CHANGELOG](CHANGELOG.md)). Each release is published on [GitHub Releases](https://github.com/siril-teja/FEBio-Rust/releases) as tag `vX.Y.Z`, with prebuilt `febio-rs` binaries (Linux x86-64 and arm64, macOS arm64), the source archive and SHA-256 checksums.
+Every merge into `main` is a numbered release (`VERSION`, [CHANGELOG](CHANGELOG.md)). From 3.2.0 on, each release is published on [GitHub Releases](https://github.com/siril-teja/FEBio-Rust/releases) as tag `vX.Y.Z`, with prebuilt `febio-rs` binaries (Linux x86-64 and arm64, macOS arm64), the source archive and SHA-256 checksums.
 
 ### Installer (recommended)
 
@@ -41,7 +41,7 @@ febio-rs -version
 
 | option | effect |
 |---|---|
-| `VERSION` | a release such as `3.2.0` (default: latest). Versions without a prebuilt binary for your platform are built from source. |
+| `VERSION` | a release such as `3.2.0` or later (default: latest) |
 | `--prefix DIR` | install into `DIR/bin` and `DIR/share/febio-rust/VERSION` (default `~/.local`) |
 | `--from-source` | build with `cargo` from the tagged source instead of downloading the binary |
 | `--python` | also build the Python core extension and put `febio_rs` on the user's Python path |
