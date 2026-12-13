@@ -78,6 +78,7 @@ Status: ✅ done · 🟡 partly done · 🔄 in progress · ⬜ planned · ➖ c
 | 4.1a | Static solver: solids, fixed/prescribed BCs, springs, pressure loads; FEBio's BFGS, line search, convergence, auto time stepping (matches FEBio's iterations and retries) | ✅ |
 | 4.1b | Rigid bodies in the solver (fixed dofs, forces and moments; rigid–deformable coupling of solids, springs and pressure) | ✅ |
 | 4.1c | Contact in the solver (sliding-elastic, sliding2, node-on-facet; augmentation) | ✅ |
+| 4.1d | Broyden quasi-Newton (FEBio's `FEBroydenStrategy`; `qnmethod` 1 / `qn_method type="Broyden"`, FEBio's default for biphasic analyses) and the `max_buffer_size` / `cycle_buffer` controls for both methods: on the 21 test-suite models febio-rs runs, switched to Broyden, 18 give C++ FEBio's statistics exactly (`rust/bench/testsuite/qn_check.py`); co16, co20, co21 are round-off sensitive | ✅ 3.9.0 |
 | 4.2 | `.feb` reader (2.5 / 4.0) | ✅ |
 | 4.3 | Elements: hex8, tet4, tet10 | ✅ |
 | 4.4 | Materials: neo-Hookean, orthotropic elastic | ✅ |
@@ -87,7 +88,7 @@ Status: ✅ done · 🟡 partly done · 🔄 in progress · ⬜ planned · ➖ c
 | 4.8 | `sliding2` contact | ✅ |
 | 4.8b | Node-on-facet contact (`sliding_with_gaps`, used by 49F L1–L5 hybrid) | ✅ |
 | 4.8c | Coulomb friction, node-on-facet (`fric_coeff`, `fric_penalty`; FEBio's stick tangent, `ktmult` = 0): matches FEBio's gold standards on test-suite co17, co18, co20 | ✅ |
-| 4.8d | Coulomb friction for sliding-elastic (`fric_coeff`, `slip_tol`; test-suite co44–co48, which also need Broyden quasi-Newton) | ⬜ |
+| 4.8d | Coulomb friction for sliding-elastic (`fric_coeff`, `slip_tol`; test-suite co44–co48) | ⬜ |
 | 4.9 | Log and `.xplt` output (FEBio Studio compatible; matches FEBio's files on 13 block models and 49F / 59F L4–L5) | ✅ |
 | 4.10 | Python bindings (PyO3, NumPy arrays): `febio_rs.core`, in-process solves with the GIL released | ✅ |
 | 4.11 | Gate: Finley models match C++ FEBio (all 16: same equations and iterations on every step, QoIs to ≤2.5e-8) | ✅ |

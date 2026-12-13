@@ -30,7 +30,7 @@
 //! [`node_facet`]: FEBio's node-on-facet sliding contact (`sliding_with_gaps`), with
 //! optional Coulomb friction.
 //!
-//! 4.1a: [`solver`]: FEBio's static solution loop (time stepping, BFGS, line search,
+//! 4.1a: [`solver`]: FEBio's static solution loop (time stepping, BFGS/Broyden, line search,
 //! convergence, reformations) for solids, springs, pressure loads and nodal boundary
 //! conditions, with the Rust sparse direct solver.
 pub mod contact;

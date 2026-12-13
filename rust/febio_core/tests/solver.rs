@@ -157,3 +157,61 @@ fn febio4_conveniences() {
     assert_eq!(s.steps.len(), 4);
     assert!(s.solution_norm() > 0.0);
 }
+
+/// FEBio's Broyden quasi-Newton update (FECore/FEBroydenStrategy.cpp): the controls parse in
+/// both FEBio forms, and with tight tolerances every quasi-Newton variant (BFGS, Broyden,
+/// short or non-cycling buffers) reaches the same equilibrium. Iteration-by-iteration
+/// agreement with FEBio is checked on the test-suite models (CHANGELOG 3.9.0).
+#[test]
+fn broyden_matches_bfgs_equilibrium() {
+    use febio_core::solver::QnMethod;
+    const QN: &str = "<qn_method type=\"BFGS\"><max_ups>10</max_ups></qn_method>";
+    let tight = "<dtol>1e-10</dtol><etol>1e-14</etol><rtol>1e-14</rtol>";
+    // the cube with its quasi-Newton element replaced by qn
+    let model = |qn: &str| {
+        let t = cube(1.3, tight);
+        assert!(t.contains(QN));
+        read_str(&t.replace(QN, qn)).unwrap()
+    };
+    let ctrl = |qn: &str| Control::from_model(&model(qn)).unwrap();
+    assert_eq!(ctrl("").qn, None);
+    assert_eq!(ctrl("<qnmethod>1</qnmethod>").qn, Some(QnMethod::Broyden));
+    assert_eq!(
+        ctrl("<qnmethod>BROYDEN</qnmethod>").qn,
+        Some(QnMethod::Broyden)
+    );
+    assert_eq!(ctrl("<qnmethod>0</qnmethod>").qn, Some(QnMethod::Bfgs));
+    let c = ctrl(
+        "<qn_method type=\"Broyden\"><max_ups>5</max_ups><max_buffer_size>3</max_buffer_size>\
+         <cycle_buffer>0</cycle_buffer></qn_method>",
+    );
+    assert!(c.qn == Some(QnMethod::Broyden) && c.max_ups == 5);
+    assert!(c.max_buffer_size == 3 && !c.cycle_buffer);
+    assert!(Control::from_model(&model("<qnmethod>JFNK</qnmethod>")).is_err());
+    assert!(Control::from_model(&model("<qn_method type=\"JFNK\"/>")).is_err());
+
+    let run = |qn: &str| {
+        let m = model(qn);
+        let mut s = StaticSolver::new(&m, 1).unwrap();
+        s.solve().unwrap();
+        let its: usize = s.steps.iter().map(|x| x.iterations).sum();
+        (s.u.clone(), its)
+    };
+    let (a, _) = run(QN);
+    for qn in [
+        "<qnmethod>BROYDEN</qnmethod>",
+        "<qnmethod>BROYDEN</qnmethod><symmetric_stiffness>0</symmetric_stiffness>",
+        "<qn_method type=\"Broyden\"><max_ups>20</max_ups><max_buffer_size>2</max_buffer_size>\
+         </qn_method>",
+        "<qn_method type=\"Broyden\"><max_ups>20</max_ups><max_buffer_size>2</max_buffer_size>\
+         <cycle_buffer>0</cycle_buffer></qn_method>",
+        "<qn_method type=\"BFGS\"><max_ups>20</max_ups><max_buffer_size>2</max_buffer_size>\
+         <cycle_buffer>0</cycle_buffer></qn_method>",
+    ] {
+        let (b, its) = run(qn);
+        assert!(its > 0);
+        for (x, y) in a.iter().flatten().zip(b.iter().flatten()) {
+            assert!((x - y).abs() < 1e-9, "{qn}: {x} vs {y}");
+        }
+    }
+}
