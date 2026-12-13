@@ -12,6 +12,14 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.7.1] - 2026-12-13
+
+### Fixed
+- **Thread-count determinism of the sparse LU at spine scale.** The parallel descendant updates used a column-block width derived from the thread count (k / (8 nthreads)) and the serial path updated all columns at once, so on wide supernodes the factor depended on the thread count: on Finley 49F L4–L5 the 4-thread ROM differed from the 1-thread one at about 1e-14 relative. Both paths now use the same fixed 64-column blocks (as the LDLᵀ already did), so 1, 2, 3, 4 and 8 threads give bitwise identical results. Unsymmetric (contact) models run with 2 or more threads change at round-off level (Finley 49F L4–L5, 15 steps, 4 threads: ROM 5.00450711816°, IDP 0.108372011318, both within 4e-14 relative of 3.7.0, identical iterations, wall 38 s vs 43 s); no slowdown (L4–L5 factor at 4 threads 1.5 s, was 1.6 s). New CI check `rust/bench/finley/thread_check.py` (1 vs 4 threads, Finley 49F L4–L5, 2 steps).
+
+### Changed
+- **Faster recovery when static pivoting fails** (OPEN_ITEMS P5): the LU now refactors the equilibrated matrix (exact power-of-two row/column scaling) with the fast supernodal LU before falling back to faer's partial-pivoting LU, and keeps equilibrating that pattern. On the L4–L5 matrix scaled by 10^±6 this takes 1.5 s + 1.5 s instead of 17 s; faer (6.6× slower than the supernodal LU on this matrix) is now the last resort. Well-scaled systems never take this path.
+
 ## [3.7.0] - 2026-12-13
 
 ### Added

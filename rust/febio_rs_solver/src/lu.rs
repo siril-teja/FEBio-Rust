@@ -27,6 +27,9 @@ use faer::reborrow::*;
 use faer::{Accum, MatMut, MatRef, Par};
 use std::sync::atomic::{AtomicUsize, Ordering as AO};
 
+/// column-block width of the parallel descendant updates (see `numeric::UPD_BW`)
+const UPD_BW: usize = 64;
+
 #[derive(Clone, Copy)]
 struct SyncPtr(*mut f64);
 unsafe impl Send for SyncPtr {}
@@ -330,7 +333,10 @@ impl<'a> Ctx<'a> {
                 for (r, &row) in pat.iter().enumerate() {
                     map[row] = (k + r) as u32;
                 }
-                let bw = 32usize.max(k / (8 * self.nthreads)).min(256);
+                // fixed width (as UPD_BW in numeric.rs), never derived from the thread count,
+                // and used by the serial path too: a width of k / (8 nthreads) made the factor
+                // differ between thread counts
+                let bw = UPD_BW;
                 let nb = k.div_ceil(bw);
                 use rayon::prelude::*;
                 let map = &map;
@@ -350,8 +356,12 @@ impl<'a> Ctx<'a> {
                     for (r, &row) in pat.iter().enumerate() {
                         mp[row] = (k + r) as u32;
                     }
+                    // the same column blocks as the parallel path: the results then do not
+                    // depend on which path (and so on the thread count) a supernode takes
                     let (mut cl, mut cu) = (Vec::new(), Vec::new());
-                    self.apply_updates(s, 0, k, &mp, &mut cl, &mut cu);
+                    for c0 in (0..k).step_by(UPD_BW) {
+                        self.apply_updates(s, c0, (c0 + UPD_BW).min(k), &mp, &mut cl, &mut cu);
+                    }
                 });
             }
         }

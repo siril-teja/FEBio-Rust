@@ -72,6 +72,11 @@ jobs:
           python3 rust/bench/testsuite/run_testsuite.py --src "$RUNNER_TEMP/testsuite" \
             --work "$RUNNER_TEMP/testsuite-run" --report "$RUNNER_TEMP/testsuite.md" --check
           cat "$RUNNER_TEMP/testsuite.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Thread-count determinism at spine scale (1 vs 4 threads, Finley 49F L4-L5)
+        if: github.event_name != 'push'
+        working-directory: .
+        run: python3 rust/bench/finley/thread_check.py --febio-rs rust/febio_core/target/release/febio-rs
+               --workdir "$RUNNER_TEMP/thread_check" --threads 4
       - name: Dependency pins and licences (Licence.md)
         if: github.event_name != 'push'
         working-directory: .
