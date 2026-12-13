@@ -64,6 +64,14 @@ jobs:
           cargo fmt --check
           cargo clippy --release --locked --all-targets -- -D clippy::correctness -D clippy::suspicious
           FINLEY_FEB_DIR="$GITHUB_WORKSPACE/models/finley2018" cargo test --release --locked
+      - name: FEBio test suite vs gold standards (OPEN_ITEMS V5)
+        if: github.event_name != 'push'
+        working-directory: .
+        run: |
+          (cd rust/febio_core && cargo build --release --locked --bin febio-rs)
+          python3 rust/bench/testsuite/run_testsuite.py --src "$RUNNER_TEMP/testsuite" \
+            --work "$RUNNER_TEMP/testsuite-run" --report "$RUNNER_TEMP/testsuite.md" --check
+          cat "$RUNNER_TEMP/testsuite.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Dependency pins and licences (Licence.md)
         if: github.event_name != 'push'
         working-directory: .

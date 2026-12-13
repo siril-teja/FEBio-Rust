@@ -12,6 +12,16 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.7.0] - 2026-12-13
+
+### Added
+- **FEBio test suite runner** (OPEN_ITEMS V5): `rust/bench/testsuite/run_testsuite.py` fetches upstream's TestSuite at a pinned commit (not vendored: no licence file), runs all 552 `Verify` models through febio-rs and compares with FEBio's Linux gold standards. All 13 runnable models with a gold standard match exactly in steps, iterations, residual evaluations and reformations, with the final data value within 2e-11. CI runs it with `--check` (`expected.txt`); coverage report in `rust/bench/testsuite/REPORT.md`.
+- `febio-rs -solution-norm` prints the L2 norm of the total solution vector (FEBio's test-task `solution_norm` record). `StaticSolver::solution_norm()` returns it.
+- Control `time_stepper/dtforce`, `symmetric_stiffness="preferred"` (symmetric unless a load or contact interface sets `symmetric_stiffness` to 0, as in FEBio), and 4.0 `node_set="@surface:NAME"`. `rhoi` is accepted and ignored (dynamics only); `ls_check_jacobians` is accepted when 0.
+
+### Fixed
+- Inputs the core does not model are refused instead of silently ignored: `<MeshData>`, `<MeshAdaptor>`, `SolidDomain` formulations other than the default (`ut4-solid`, `three-field-solid`, `elem_type`, domain parameters), and `lc` (load-curve) attributes on parameters the core does not scale in time (for example a contact penalty or a material parameter). Before, three test-suite models ran to normal termination with such an input dropped. All Finley spine models are unaffected.
+
 ## [3.6.0] - 2026-12-12
 
 ### Added

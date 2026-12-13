@@ -66,6 +66,20 @@ pub fn read_str(text: &str) -> Result<Model, Error> {
     let mut ids: HashMap<i64, usize> = HashMap::new();
     let mut domains: Vec<(String, String)> = Vec::new(); // 4.0 MeshDomains: (part, material name)
     for sec in root.children().filter(|n| n.is_element()) {
+        for d in sec
+            .descendants()
+            .filter(|d| d.is_element() && d.has_attribute("lc"))
+        {
+            let parent = d
+                .parent_element()
+                .map(|p| p.tag_name().name())
+                .unwrap_or("");
+            m.lc_params.push((
+                sec.tag_name().name().to_string(),
+                parent.to_string(),
+                d.tag_name().name().to_string(),
+            ));
+        }
         match sec.tag_name().name() {
             "Module" => m.module = sec.attribute("type").map(String::from),
             "Geometry" | "Mesh" => read_mesh(sec, &mut m, &mut ids)?,
@@ -75,6 +89,7 @@ pub fn read_str(text: &str) -> Result<Model, Error> {
                         domains.push((name.to_string(), mat.to_string()));
                     }
                 }
+                m.sections.push(tree(sec));
             }
             "Material" => {
                 for mat in sec

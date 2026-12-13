@@ -1,7 +1,7 @@
 //! febio-rs: run a .feb model with the Rust FE core, FEBio style (ROADMAP 5.4).
 //!
 //! usage: febio-rs -i FILE.feb [-o FILE.log] [-p FILE.xplt] [-plot-format xplt|vtk|vtk.gz|none]
-//!                 [-qoi FILE|none] [-threads N] [-silent] [-version]
+//!                 [-qoi FILE|none] [-threads N] [-silent] [-solution-norm] [-version]
 //!
 //! Writes FEBio's log file (step and iteration lines, `<logfile>` data records, iteration
 //! statistics, timings and the termination banner) and plot file, by default next to the
@@ -9,7 +9,8 @@
 //! unless `-plot-format` sets it: `vtk` writes ASCII FILE.N.vtk per state plus
 //! FILE.vtk.series (`vtk.gz`: the same files gzip-compressed), `none` writes no plot file (batch runs that need only the log).
 //! `-qoi` sets the per-step QoI record (ROM, IDP, facet force; CSV), FILE.qoi.csv by
-//! default. Exit status 0 on normal termination, 1 on an error termination, 2 on bad
+//! default. `-solution-norm` prints `solution_norm = X` (L2 norm of the total solution vector,
+//! FEBio's test-suite data value) after the run. Exit status 0 on normal termination, 1 on an error termination, 2 on bad
 //! input. Results do not depend on the thread count.
 use febio_core::output::{record_meta, Output, PlotFormat, VERSION};
 use febio_core::solver::StaticSolver;
@@ -17,13 +18,14 @@ use std::path::{Path, PathBuf};
 use std::process::exit;
 
 const USAGE: &str = "usage: febio-rs -i FILE.feb [-o FILE.log] [-p FILE.xplt] \
-                     [-plot-format xplt|vtk|vtk.gz|none] [-qoi FILE|none] [-threads N] [-silent] [-version]";
+                     [-plot-format xplt|vtk|vtk.gz|none] [-qoi FILE|none] [-threads N] [-silent] [-solution-norm] [-version]";
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let (mut input, mut log, mut plot) = (None::<PathBuf>, None::<PathBuf>, None::<PathBuf>);
     let mut format: Option<Option<PlotFormat>> = None;
     let mut qoi: Option<Option<PathBuf>> = None;
+    let mut norm = false;
     let (mut threads, mut silent) = (
         std::thread::available_parallelism().map_or(1, |n| n.get()),
         false,
@@ -60,6 +62,11 @@ fn main() {
                     eprintln!("{USAGE}");
                     exit(2)
                 })
+            }
+            "-solution-norm" => {
+                norm = true;
+                i += 1;
+                continue;
             }
             "-silent" => {
                 silent = true;
@@ -132,6 +139,9 @@ fn main() {
     let t0 = std::time::Instant::now();
     let r = s.solve();
     let wall = t0.elapsed().as_secs_f64();
+    if norm {
+        println!("solution_norm = {:.12e}", s.solution_norm());
+    }
     if let Some(o) = s.output.as_mut() {
         let status = if r.is_ok() { "normal" } else { "error" };
         if let Err(e) = o.finish_record(status, wall) {

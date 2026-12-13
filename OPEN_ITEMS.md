@@ -2,7 +2,7 @@
 
 Technical backlog behind [`ROADMAP.md`](ROADMAP.md). The roadmap sets the order, one item per pull request.
 
-Status as of 2026-12-12 (`main`, 2.0.3). Background and results: `rust/README.md`, `rust/BENCHMARKS.md`.
+Status as of 2026-12-13 (`main`, 3.7.0). Background and results: `rust/README.md`, `rust/BENCHMARKS.md`.
 
 ## Validation / models
 
@@ -12,7 +12,7 @@ Status as of 2026-12-12 (`main`, 2.0.3). Background and results: `rust/README.md
 | V2 | **Literature comparison at the right level** | The ROM corridor used (Niosi et al. 2006) is for L3–L4 and the surrogate is uncalibrated. Its ROM lies within about 1.3 SD (flexion within 1 SD). | Use L4–L5 in-vitro data at ±7.5 N·m (e.g. Heuer et al. 2007, from tables) once the published model is in. |
 | V3 | ~~Saddle-point / indefinite systems~~ **Done (2.0.5)** | The symmetric LDLᵀ uses static pivot perturbation without Bunch–Kaufman pivoting. The CI regression set covers Lagrange-multiplier saddle points: a tied interface (`hex8_tied_lagmult`, Rust = PARDISO to 2e-13) and a rigid spherical joint (`hex8_joint_lagmult`, 4.1e-10 for 1, 2 and 4 threads), both with identical iterations. It also covers u–p three-field elements (`hex8_newton_mr`, `hex8_prestrain_uncoupled`). FEBio's sliding interfaces offer only penalty and augmented Lagrangian. | Add intra-supernode 2×2 pivoting only if a future model fails. |
 | V4 | **Solid-mechanics coverage** (partly done) | Since 1.0.0 the fork keeps solids, rigid bodies, contact, springs and biphasic; fluid, FSI, RVE and optimization are removed. Since 2.0.3 the regression set also covers follower pressure (hex8, hex20), prestrain (coupled and uncoupled) and quad4 shells. Beams (`linear-beam`) need FEBio's CG solid solver (rotational dofs) and are not covered. | Add a beam model run with the CG solid solver. |
-| V5 | **FEBio's official test suite** | Upstream's `TestSuite/` is a separate repository, not in this fork. | Obtain the test suite and run it with `linear_solver type="rust"` as default. |
+| V5 | **FEBio's official test suite** (runner done, 3.7.0) | `rust/bench/testsuite/run_testsuite.py` fetches [febiosoftware/TestSuite](https://github.com/febiosoftware/TestSuite) at a pinned commit (not vendored: it has no licence file) and runs all 552 `Verify/*.feb` models through febio-rs. Every model the core runs that has a gold standard (13: contact, discrete springs, materials, mixtures) matches FEBio's Linux gold standard exactly in steps, iterations, residual evaluations and reformations, and the final data value to ≤ 2e-11. CI runs it with `--check` against `rust/bench/testsuite/expected.txt`. The other 536 are refused at input, never run with an input dropped (three models once were: erosion adaptor, load-curve penalty, `ut4-solid` domain; these are now refused). Coverage and first blockers: [`rust/bench/testsuite/REPORT.md`](rust/bench/testsuite/REPORT.md). | Widen coverage where spine work needs it: `<MeshData>` (75 models), prescribed rigid motion (`rigid_displacement`/`rigid_rotation`, 16), `<Constraints>` (44), Mooney-Rivlin and uncoupled mixtures (22). Dynamics, shells and biphasic are out of scope for spine statics. |
 
 ## Performance
 
