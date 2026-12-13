@@ -255,3 +255,29 @@ fn deterministic_unsymmetric_repeated_runs() {
         }
     }
 }
+
+#[test]
+fn thread_count_independent_wide_supernode_lu() {
+    // par_flops lowered so that the column-block-parallel updates run on many supernodes
+    // and must match the serial path bit for bit. Their block width was once derived from
+    // the thread count (k / (8 nthreads)) while the serial path updated all columns at
+    // once; that showed only at spine scale (the 4-thread factor of an n = 112,764 spine
+    // matrix differed from the 1-thread one), which rust/bench/finley/thread_check.py covers
+    let (n, rp, ci, v) = stencil(20, 1.0, 30.0, 13);
+    let b: Vec<f64> = (0..n).map(|i| ((i * 31) % 17) as f64 - 8.0).collect();
+    let run = |t: usize| -> Vec<u64> {
+        let mut s = Solver::new(t);
+        s.par_flops = 1e3;
+        s.analyze_unsymmetric(n, &rp, &ci, 0).unwrap();
+        s.factor(&v).unwrap();
+        let mut x = vec![0.0; n];
+        s.solve(&mut x, &b).unwrap();
+        x.iter().map(|v| v.to_bits()).collect()
+    };
+    let u1 = run(1);
+    for t in [2, 3, 4] {
+        let u = run(t);
+        let nu = u.iter().zip(&u1).filter(|(a, b)| a != b).count();
+        assert!(nu == 0, "{t} threads vs 1: {nu} entries differ");
+    }
+}

@@ -32,6 +32,8 @@ pub struct Stats {
     pub n_perturbed: usize,
     pub n_refine: usize,
     pub n_fallback: usize,
+    /// LU factorizations redone on the equilibrated matrix (OPEN_ITEMS P5)
+    pub n_equilibrated: usize,
     pub n_analyze: usize,
     pub n_reused: usize,
 }
@@ -53,6 +55,7 @@ impl Default for Stats {
             n_perturbed: 0,
             n_refine: 0,
             n_fallback: 0,
+            n_equilibrated: 0,
             n_analyze: 0,
             n_reused: 0,
         }
@@ -96,6 +99,11 @@ enum Kind {
         /// partial-pivoting fallback (used when static pivoting is not accurate enough)
         fallback: Option<faer::sparse::linalg::solvers::Lu<usize, f64>>,
         use_fallback: bool,
+        /// row and column scaling (R, C) of the current factorization, which is of R A C
+        scale: Option<(Vec<f64>, Vec<f64>)>,
+        /// equilibrate every factorization of this pattern: set once static pivoting of the
+        /// unscaled matrix was not accurate enough (OPEN_ITEMS P5)
+        equilibrate: bool,
     },
 }
 
@@ -391,6 +399,8 @@ impl Solver {
             num: None,
             fallback: None,
             use_fallback,
+            scale: None,
+            equilibrate: false,
         };
         self.stats.t_analyze += t0.elapsed().as_secs_f64();
         Ok(())
@@ -471,6 +481,8 @@ impl Solver {
                 num,
                 fallback,
                 use_fallback,
+                scale,
+                equilibrate,
             } => {
                 if vals.len() != colidx.len() {
                     return Err("value array has wrong length".into());
@@ -482,15 +494,25 @@ impl Solver {
                     dump_lower(&path, rowptr, colidx, v);
                 }
                 *fallback = None;
+                *scale = None;
                 if *use_fallback {
                     *fallback = Some(self.pool.install(|| faer_lu(*n, rowptr, colidx, v))?);
                 } else {
                     let old = num.take();
                     let nt = self.nthreads;
                     let eps = opt.pivot_eps;
-                    let r = self
-                        .pool
-                        .install(|| lu::factor(sym, lsym, v, sched, nt, eps, opt.par_flops, old));
+                    let r = if *equilibrate {
+                        let (rs, cs) = equilibration(*n, rowptr, colidx, v);
+                        let sv = scaled(rowptr, colidx, v, &rs, &cs);
+                        *scale = Some((rs, cs));
+                        self.pool.install(|| {
+                            lu::factor(sym, lsym, &sv, sched, nt, eps, opt.par_flops, old)
+                        })
+                    } else {
+                        self.pool.install(|| {
+                            lu::factor(sym, lsym, v, sched, nt, eps, opt.par_flops, old)
+                        })
+                    };
                     self.stats.n_perturbed = r.n_perturbed;
                     *num = Some(r);
                 }
@@ -572,6 +594,12 @@ impl Solver {
             0
         };
         let pool = &self.pool;
+        let eps = if self.pivot_eps_set {
+            self.pivot_eps
+        } else {
+            DEFAULT_PIVOT_EPS
+        };
+        let par_flops = self.par_flops;
         let Kind::Unsymmetric {
             n,
             rowptr,
@@ -582,6 +610,8 @@ impl Solver {
             sched,
             num,
             fallback,
+            scale,
+            equilibrate,
             ..
         } = &mut self.kind
         else {
@@ -598,28 +628,15 @@ impl Solver {
             pool.install(|| lu.solve_transpose_in_place_with_conj(faer::Conj::No, xm));
         };
         if let Some(lu) = fallback.as_ref() {
-            fb_solve(lu, x, b, &self.pool);
+            fb_solve(lu, x, b, pool);
             return Ok(());
         }
-        let numr = num.as_ref().ok_or("solve called before factor")?;
-        let mut w = Vec::with_capacity(n);
-        let solve_once = |rhs: &[f64], out: &mut [f64], w: &mut Vec<f64>| {
-            w.clear();
-            w.extend(sym.perm.iter().map(|&p| rhs[p]));
-            pool.install(|| lu::solve_permuted_par(sym, lsym, numr, w, &sched.0, &sched.1));
-            for (i, &p) in sym.perm.iter().enumerate() {
-                out[p] = w[i];
-            }
-        };
-        solve_once(b, x, &mut w);
         let bn = b
             .iter()
             .map(|v| v * v)
             .sum::<f64>()
             .sqrt()
             .max(f64::MIN_POSITIVE);
-        let mut r = vec![0.0; n];
-        let mut dx = vec![0.0; n];
         let resid = |x: &[f64], r: &mut [f64]| -> f64 {
             lu::csr_spmv(n, rowptr, colidx, vals, x, r);
             let mut s = 0.0;
@@ -630,43 +647,139 @@ impl Solver {
             s.sqrt() / bn
         };
         let _ = nt;
-        let mut rel = resid(x, &mut r);
-        let mut steps = 0;
-        // Refine only while the residual is above REFINE_TOL and still improving: below
-        // ~1e-12 the residual is set by rounding and the matrix conditioning, and each extra
-        // step costs a full solve (on BFGS-heavy models that was 2.5x the solve work).
-        let mut prev = f64::INFINITY;
-        while (steps < forced) || (rel > REFINE_TOL && rel < 0.5 * prev && steps < max_refine) {
-            prev = rel;
-            solve_once(&r, &mut dx, &mut w);
-            for i in 0..n {
-                x[i] += dx[i];
-            }
-            steps += 1;
-            self.stats.n_refine += 1;
-            rel = resid(x, &mut r);
-            if rel > prev && steps > forced {
-                // the step made it worse (rounding level reached): undo it and stop
-                for i in 0..n {
-                    x[i] -= dx[i];
+        let mut r = vec![0.0; n];
+        let mut dx = vec![0.0; n];
+        let mut w = Vec::with_capacity(n);
+        let mut rel = f64::INFINITY;
+        // attempt 0: the current factorization; attempt 1 (only after attempt 0 failed on an
+        // unscaled matrix): equilibrate R A C and refactor with static pivoting again, which
+        // keeps the fast supernodal LU; partial pivoting (faer) is the last resort
+        for attempt in 0..2 {
+            if attempt == 1 {
+                if scale.is_some() {
+                    break;
                 }
+                let (rs, cs) = equilibration(n, rowptr, colidx, vals);
+                let sv = scaled(rowptr, colidx, vals, &rs, &cs);
+                let old = num.take();
+                let t1 = Instant::now();
+                let f = pool.install(|| lu::factor(sym, lsym, &sv, sched, nt, eps, par_flops, old));
+                self.stats.t_factor += t1.elapsed().as_secs_f64();
+                self.stats.n_factor += 1;
+                self.stats.n_perturbed = f.n_perturbed;
+                self.stats.n_equilibrated += 1;
+                eprintln!(
+                    "febio_rs_solver: static-pivot LU residual {rel:.2e}; refactoring the equilibrated matrix"
+                );
+                *num = Some(f);
+                *scale = Some((rs, cs));
+                *equilibrate = true;
+            }
+            let numr = num.as_ref().ok_or("solve called before factor")?;
+            let sc = scale.as_ref();
+            let solve_once = |rhs: &[f64], out: &mut [f64], w: &mut Vec<f64>| {
+                w.clear();
+                match sc {
+                    // (R A C) y = R b, x = C y
+                    Some((rs, _)) => w.extend(sym.perm.iter().map(|&p| rhs[p] * rs[p])),
+                    None => w.extend(sym.perm.iter().map(|&p| rhs[p])),
+                }
+                pool.install(|| lu::solve_permuted_par(sym, lsym, numr, w, &sched.0, &sched.1));
+                match sc {
+                    Some((_, cs)) => {
+                        for (i, &p) in sym.perm.iter().enumerate() {
+                            out[p] = w[i] * cs[p];
+                        }
+                    }
+                    None => {
+                        for (i, &p) in sym.perm.iter().enumerate() {
+                            out[p] = w[i];
+                        }
+                    }
+                }
+            };
+            solve_once(b, x, &mut w);
+            rel = resid(x, &mut r);
+            let mut steps = 0;
+            // Refine only while the residual is above REFINE_TOL and still improving: below
+            // ~1e-12 the residual is set by rounding and the matrix conditioning, and each extra
+            // step costs a full solve (on BFGS-heavy models that was 2.5x the solve work).
+            let mut prev = f64::INFINITY;
+            while (steps < forced) || (rel > REFINE_TOL && rel < 0.5 * prev && steps < max_refine) {
+                prev = rel;
+                solve_once(&r, &mut dx, &mut w);
+                for i in 0..n {
+                    x[i] += dx[i];
+                }
+                steps += 1;
+                self.stats.n_refine += 1;
                 rel = resid(x, &mut r);
-                break;
+                if rel > prev && steps > forced {
+                    // the step made it worse (rounding level reached): undo it and stop
+                    for i in 0..n {
+                        x[i] -= dx[i];
+                    }
+                    rel = resid(x, &mut r);
+                    break;
+                }
+            }
+            if std::env::var_os("FRS_PROFILE").is_some() {
+                eprintln!("febio_rs_solver: LU solve rel residual {rel:.2e} after {steps} refinement steps, perturbed pivots {}", numr.n_perturbed);
+            }
+            if rel <= 1e-8 {
+                return Ok(());
             }
         }
-        if std::env::var_os("FRS_PROFILE").is_some() {
-            eprintln!("febio_rs_solver: LU solve rel residual {rel:.2e} after {steps} refinement steps, perturbed pivots {}", numr.n_perturbed);
-        }
-        if rel > 1e-8 {
-            // static pivoting was not accurate enough: partial-pivoting LU for this matrix
-            eprintln!("febio_rs_solver: static-pivot LU residual {rel:.2e}; switching to partial pivoting");
-            let lu = self.pool.install(|| faer_lu(n, rowptr, colidx, vals))?;
-            fb_solve(&lu, x, b, &self.pool);
-            *fallback = Some(lu);
-            self.stats.n_fallback += 1;
-        }
+        // static pivoting was not accurate enough even after equilibration: partial pivoting
+        eprintln!(
+            "febio_rs_solver: static-pivot LU residual {rel:.2e}; switching to partial pivoting"
+        );
+        let lu = pool.install(|| faer_lu(n, rowptr, colidx, vals))?;
+        fb_solve(&lu, x, b, pool);
+        *fallback = Some(lu);
+        self.stats.n_fallback += 1;
         Ok(())
     }
+}
+
+/// row and column scaling R, C (powers of two, so scaling is exact) with max |(R A C)_ij|
+/// = 1 in every column and <= 1 in every row: R = 1 / row max of |A|, then C = 1 / column
+/// max of |R A| (sequential, deterministic)
+fn equilibration(n: usize, rp: &[usize], ci: &[usize], v: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    let pow2 = |m: f64| {
+        if m > 0.0 && m.is_finite() {
+            (-m.log2().round()).exp2()
+        } else {
+            1.0
+        }
+    };
+    let rs: Vec<f64> = (0..n)
+        .map(|i| {
+            pow2(
+                v[rp[i]..rp[i + 1]]
+                    .iter()
+                    .fold(0.0f64, |a, x| a.max(x.abs())),
+            )
+        })
+        .collect();
+    let mut cmax = vec![0.0f64; n];
+    for i in 0..n {
+        for k in rp[i]..rp[i + 1] {
+            cmax[ci[k]] = cmax[ci[k]].max((v[k] * rs[i]).abs());
+        }
+    }
+    (rs, cmax.into_iter().map(pow2).collect())
+}
+
+/// values of R A C (CSR order)
+fn scaled(rp: &[usize], ci: &[usize], v: &[f64], rs: &[f64], cs: &[f64]) -> Vec<f64> {
+    let mut out = Vec::with_capacity(v.len());
+    for i in 0..rp.len() - 1 {
+        for k in rp[i]..rp[i + 1] {
+            out.push(v[k] * rs[i] * cs[ci[k]]);
+        }
+    }
+    out
 }
 
 /// partial-pivoting sparse LU (faer) of the CSR matrix, factored as CSC of A^T
