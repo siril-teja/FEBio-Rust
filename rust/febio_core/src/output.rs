@@ -32,7 +32,6 @@
 //! `<output_level>` / `<plot_level>` select).
 
 use crate::model::{ElemType, Model, Node};
-use crate::rigid::Quat;
 use crate::solver::{Reactions, StaticSolver};
 use std::collections::HashMap;
 use std::fs::File;
@@ -610,39 +609,6 @@ fn plot_elem_type(k: &ElemType) -> Result<u32, String> {
     })
 }
 
-/// FEBio's quat2euler (rotation matrix to x-y-z Euler angles, radians)
-fn quat2euler(q: &Quat) -> [f64; 3] {
-    let (x, y, z, w) = (q.x, q.y, q.z, q.w);
-    let m20 = 2.0 * (x * z - w * y);
-    let m21 = 2.0 * (y * z + w * x);
-    let m22 = w * w - x * x - y * y + z * z;
-    let m10 = 2.0 * (x * y + w * z);
-    let m00 = w * w + x * x - y * y - z * z;
-    let m01 = 2.0 * (x * y - w * z);
-    let m02 = 2.0 * (x * z + w * y);
-    let pi = std::f64::consts::PI;
-    if (m20 - 1.0).abs() < 1e-12 {
-        if m20 < 0.0 {
-            [m01.atan2(m02), pi / 2.0, 0.0]
-        } else {
-            [(-m01).atan2(-m02), -pi / 2.0, 0.0]
-        }
-    } else {
-        let l1 = -m20.asin();
-        let c1 = l1.cos();
-        [(m21 / c1).atan2(m22 / c1), l1, (m10 / c1).atan2(m00 / c1)]
-    }
-}
-
-/// FEBio's quatd::GetEuler (roll, pitch, yaw; radians)
-fn quat_get_euler(q: &Quat) -> [f64; 3] {
-    let (x, y, z, w) = (q.x, q.y, q.z, q.w);
-    let ex = (2.0 * (w * x + y * z)).atan2(1.0 - 2.0 * (x * x + y * y));
-    let ey = (2.0 * (w * y - z * x)).clamp(-1.0, 1.0).asin();
-    let ez = (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z));
-    [ex, ey, ez]
-}
-
 fn f3(v: [f64; 3]) -> [f32; 3] {
     [v[0] as f32, v[1] as f32, v[2] as f32]
 }
@@ -1111,7 +1077,7 @@ impl Plot {
                             }
                         }
                         (Var::Euler, Domain::Solid { body: Some(r), .. }) => {
-                            b.data(region, &f3(quat2euler(&s.rigid.bodies[*r].q)));
+                            b.data(region, &f3(s.rigid.bodies[*r].euler));
                         }
                         (Var::RigidForce, Domain::Solid { body: Some(r), .. }) => {
                             b.data(region, &f3(rf(*r)));
@@ -1171,7 +1137,7 @@ impl Plot {
                 );
                 b.chunk_f32(tag::POINT_COORD, &[0.0; 3]);
                 b.begin(tag::OBJECT_DATA);
-                let e = quat_get_euler(q).map(f64::to_degrees);
+                let e = rb.euler.map(f64::to_degrees);
                 let k = s.rkin.get(i).copied().unwrap_or_default();
                 let vals = [rb.rt, k.v, k.a, e, k.w, k.al, rf(i), rm(i)];
                 for (j, v) in vals.iter().enumerate() {
@@ -1600,7 +1566,7 @@ fn rigid_value(s: &StaticSolver, react: &Reactions, b: usize, f: &str) -> f64 {
     };
     let fr = react.rigid_force.get(b).copied().unwrap_or([0.0; 3]);
     let mr = react.rigid_moment.get(b).copied().unwrap_or([0.0; 3]);
-    let e = quat_get_euler(q);
+    let e = rb.euler;
     match f {
         "x" => rb.rt[0],
         "y" => rb.rt[1],
