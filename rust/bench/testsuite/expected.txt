@@ -1,0 +1,16 @@
+# FEBio test-suite models (Verify/) that febio-rs must keep matching FEBio's Linux gold
+# standards: identical step, iteration, residual and reformation counts and final data value
+# within RTOL. run_testsuite.py --check fails if one regresses; add models as coverage grows.
+co07
+co15
+co19
+co32
+co41
+di01
+di02
+ma03
+ma11
+mi06
+mi16
+mi24
+mi25

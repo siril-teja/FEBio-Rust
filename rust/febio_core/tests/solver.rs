@@ -102,3 +102,58 @@ fn unsupported_element_types_are_refused() {
         assert!(e.contains(&format!("element type {kind:?}")), "{e}");
     }
 }
+
+/// FEBio inputs the core does not model are refused, never silently ignored (OPEN_ITEMS V5:
+/// three test-suite models once ran to normal termination with such inputs dropped)
+#[test]
+fn ignored_inputs_are_refused() {
+    let txt = cube(1.1, "");
+    let refused = |t: String, what: &str| {
+        let m = read_str(&t).unwrap();
+        let e = StaticSolver::new(&m, 1).err().expect("must be refused");
+        assert!(e.contains(what), "{e}");
+    };
+    refused(
+        txt.replace(
+            "<MeshDomains>",
+            "<MeshAdaptor><mesh_adaptor type=\"erosion\"/></MeshAdaptor><MeshDomains>",
+        ),
+        "<MeshAdaptor>",
+    );
+    refused(
+        txt.replace(
+            "<MeshDomains>",
+            "<MeshData><ElementData/></MeshData><MeshDomains>",
+        ),
+        "<MeshData>",
+    );
+    refused(
+        txt.replace(
+            "<SolidDomain name=\"b\" mat=\"m\"/>",
+            "<SolidDomain name=\"b\" mat=\"m\" type=\"ut4-solid\"/>",
+        ),
+        "ut4-solid",
+    );
+    refused(
+        txt.replace("<E>1</E>", "<E lc=\"1\">1</E>"),
+        "<material><E lc>",
+    );
+}
+
+#[test]
+fn febio4_conveniences() {
+    // dtforce and the "preferred" matrix format (symmetric: nothing asks otherwise)
+    let txt = cube(1.1, "<symmetric_stiffness>preferred</symmetric_stiffness>")
+        .replace(
+            "<solver type=\"solid\">",
+            "<time_stepper><dtmin>0.01</dtmin><dtmax>0.25</dtmax><dtforce>1</dtforce></time_stepper><solver type=\"solid\">",
+        );
+    let m = read_str(&txt).unwrap();
+    let c = Control::from_model(&m).unwrap();
+    assert!(c.symmetric_preferred && c.stepper.as_ref().unwrap().dtforce);
+    let mut s = StaticSolver::new(&m, 1).unwrap();
+    assert!(s.ctrl.symmetric);
+    s.solve().unwrap();
+    assert_eq!(s.steps.len(), 4);
+    assert!(s.solution_norm() > 0.0);
+}

@@ -162,6 +162,9 @@ impl Material {
 pub struct Model {
     /// `febio_spec` version, e.g. "2.5" or "4.0"
     pub version: String,
+    /// every element carrying an `lc` (load-curve) attribute: (section, parent tag, tag).
+    /// The solver refuses those it does not time-scale instead of silently using a constant.
+    pub lc_params: Vec<(String, String, String)>,
     /// `<Module type>` (e.g. "solid", "biphasic")
     pub module: Option<String>,
     /// node coordinates, in file order

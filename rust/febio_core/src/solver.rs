@@ -62,6 +62,9 @@ pub struct Control {
     pub diverge_reform: bool,
     pub reform_each_time_step: bool,
     pub symmetric: bool,
+    /// `symmetric_stiffness` = "preferred": symmetric unless a load or contact interface
+    /// sets its own `symmetric_stiffness` to 0 (FEBio's `FESolver::PreferredMatrixType`)
+    pub symmetric_preferred: bool,
     pub stepper: Option<TimeStepper>,
 }
 
@@ -84,6 +87,7 @@ impl Default for Control {
             diverge_reform: true,
             reform_each_time_step: true,
             symmetric: true,
+            symmetric_preferred: false,
             stepper: None,
         }
     }
@@ -100,6 +104,8 @@ pub struct TimeStepper {
     pub dtmax_lc: Option<i64>,
     pub aggressiveness: i64,
     pub cutback: f64,
+    /// `dtforce`: every step takes `dtmax` (FETimeStepController::m_dtforce)
+    pub dtforce: bool,
 }
 
 impl Default for TimeStepper {
@@ -112,6 +118,7 @@ impl Default for TimeStepper {
             dtmax_lc: None,
             aggressiveness: 0,
             cutback: 0.5,
+            dtforce: false,
         }
     }
 }
@@ -159,7 +166,12 @@ impl Control {
                 "max_residual" => self.max_residual = num(k)?,
                 "diverge_reform" => self.diverge_reform = flag(v)?,
                 "reform_each_time_step" => self.reform_each_time_step = flag(v)?,
-                "symmetric_stiffness" => self.symmetric = flag(v)?,
+                "symmetric_stiffness" => {
+                    self.symmetric_preferred = v.trim().eq_ignore_ascii_case("preferred");
+                    if !self.symmetric_preferred {
+                        self.symmetric = flag(v)?;
+                    }
+                }
                 "analysis" => {
                     let a = k.attr("type").unwrap_or(v).to_ascii_lowercase();
                     if a != "static" && a != "steady-state" {
@@ -203,6 +215,7 @@ impl Control {
                             }
                             "aggressiveness" => ts.aggressiveness = num(q)? as i64,
                             "cutback" => ts.cutback = num(q)?,
+                            "dtforce" => ts.dtforce = flag(q.text.trim())?,
                             o => return Err(format!("time_stepper <{o}> not supported")),
                         }
                     }
@@ -232,7 +245,15 @@ impl Control {
                 | "shell_formulation"
                 | "plot_hint"
                 | "mtol"
-                | "ptol" => {}
+                | "ptol"
+                // dynamic (generalized-alpha) parameter, unused by a static analysis
+                | "rhoi" => {}
+                // line-search Jacobian check: only the default (off) is supported
+                "ls_check_jacobians" => {
+                    if flag(v)? {
+                        return Err("Control <ls_check_jacobians> = 1 not supported".into());
+                    }
+                }
                 o => return Err(format!("Control <{o}> not supported")),
             }
         }
@@ -269,6 +290,17 @@ fn dof_index(s: &str) -> Result<usize, String> {
 
 fn node_list(m: &Model, n: &Node) -> Result<Vec<usize>, String> {
     if let Some(s) = n.attr("node_set") {
+        // 4.0: "@surface:NAME" is the node set of a surface's nodes
+        if let Some(sname) = s.strip_prefix("@surface:") {
+            let facets = m
+                .surfaces
+                .get(sname)
+                .ok_or_else(|| format!("unknown surface {sname}"))?;
+            let mut v: Vec<usize> = facets.iter().flat_map(|(_, f)| f.iter().copied()).collect();
+            v.sort_unstable();
+            v.dedup();
+            return Ok(v);
+        }
         return m
             .node_sets
             .get(s)
@@ -743,9 +775,25 @@ impl<'a> StaticSolver<'a> {
                 }
             }
         }
-        for sec in ["Constraints", "Initial", "Step"] {
+        for sec in ["Constraints", "Initial", "Step", "MeshData", "MeshAdaptor"] {
             if m.section(sec).is_some_and(|s| !s.children.is_empty()) {
                 return Err(format!("<{sec}> is not supported by the solver yet"));
+            }
+        }
+        // domain formulations: only the default displacement-based solid
+        if let Some(sec) = m.section("MeshDomains") {
+            for d in &sec.children {
+                let ty = d.attr("type").unwrap_or("");
+                let ok = d.name == "SolidDomain"
+                    && matches!(ty, "" | "elastic-solid")
+                    && d.attr("elem_type").is_none()
+                    && d.children.is_empty();
+                if !ok && d.name == "SolidDomain" {
+                    return Err(format!(
+                        "<SolidDomain type=\"{ty}\"> (domain {}) is not supported yet",
+                        d.attr("name").unwrap_or("?")
+                    ));
+                }
             }
         }
         // every element block, deformable or rigid, must be of a type the core integrates
@@ -759,7 +807,7 @@ impl<'a> StaticSolver<'a> {
                 ));
             }
         }
-        let ctrl = Control::from_model(m)?;
+        let mut ctrl = Control::from_model(m)?;
         let lcs = LoadCurves::from_model(m)?;
         let rigid = RigidSystem::from_model(m)?;
         let mut blocks = Vec::new();
@@ -918,6 +966,10 @@ impl<'a> StaticSolver<'a> {
         // contact: auto penalties and the initial projection (Activate)
         let mut sliding = SlidingInterface::from_model(m)?;
         let mut node_facet = NodeOnFacet::from_model(m)?;
+        if ctrl.symmetric_preferred {
+            ctrl.symmetric = loads.iter().all(|(l, _)| l.symmetric)
+                && sliding.iter().all(|c| c.params.symmetric_stiffness);
+        }
         for c in &mut sliding {
             c.init_penalty(m)?;
             c.update(&m.nodes);
@@ -982,6 +1034,21 @@ impl<'a> StaticSolver<'a> {
             output: None,
         };
         s.build_pattern()?;
+        // load-curve driven parameters: only those the core evaluates at t
+        for (sec, parent, tag) in &m.lc_params {
+            let ok = matches!(
+                (sec.as_str(), tag.as_str()),
+                ("Boundary" | "Rigid" | "Loads", "value" | "scale" | "force")
+                    | ("Loads", "pressure")
+                    | ("Control", "dtmax")
+                    | ("Discrete", "force")
+            );
+            if !ok {
+                return Err(format!(
+                    "<{sec}>: <{parent}><{tag} lc> (load-curve driven parameter) is not supported"
+                ));
+            }
+        }
         Ok(s)
     }
 
@@ -2484,6 +2551,13 @@ impl<'a> StaticSolver<'a> {
     }
 
     /// FEAnalysis::Solve: all time steps; Err when a step fails for good
+    /// L2 norm of the total solution vector of the converged state (all equations:
+    /// free node dofs and rigid-body dofs): FEBio's `solution_norm` model data, which its
+    /// test-suite task logs when a model defines no data records
+    pub fn solution_norm(&self) -> f64 {
+        self.ut.iter().map(|v| v * v).sum::<f64>().sqrt()
+    }
+
     pub fn solve(&mut self) -> Result<(), String> {
         let t0 = Instant::now();
         if self.logging() {
@@ -2773,7 +2847,9 @@ impl StepperState {
             Some(c) => c.value(told),
             None => p.dtmax,
         };
-        if niter > 0 {
+        if p.dtforce {
+            dtn = dtmax;
+        } else if niter > 0 {
             let scale = (p.opt_iter as f64 / niter as f64).sqrt();
             if scale >= 1.0 {
                 dtn += (dtmax - dtn) * (scale - 1.0).min(0.20);
