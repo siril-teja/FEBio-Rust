@@ -5,7 +5,8 @@
 //!   load curve, retries with `aggressiveness`/`cutback`), restarting a failed step from the
 //!   last converged state.
 //! * Each step (FEBioMech/FESolidSolver2.cpp `Quasin`): quasi-Newton iterations with
-//!   FEBio's BFGS update (FECore/BFGSSolver.cpp, cycling buffer, `max_ups`, `cmax`), line
+//!   FEBio's BFGS or Broyden update (FECore/BFGSSolver.cpp, FEBroydenStrategy.cpp; `max_ups`,
+//!   `max_buffer_size`, `cycle_buffer`, `cmax`), line
 //!   search (FECore/FELineSearch.cpp: `lstol`, `lsmin`, `lsiter`), convergence on
 //!   displacement (`dtol`), energy (`etol`) and residual (`rtol`) norms, reformations on
 //!   divergence or a failed line search, `max_refs`, `min_residual`, `max_residual`.
@@ -50,6 +51,13 @@ pub struct Control {
     pub step_size: f64,
     pub max_refs: usize,
     pub max_ups: usize,
+    /// quasi-Newton method: FEBio's `qn_method` type; None takes the solver's default
+    /// (Broyden for biphasic analyses, BFGS otherwise)
+    pub qn: Option<QnMethod>,
+    /// quasi-Newton update buffer size (`max_buffer_size`; 0 means `max_ups`)
+    pub max_buffer_size: usize,
+    /// reuse the oldest buffer slots once the buffer is full (`cycle_buffer`)
+    pub cycle_buffer: bool,
     pub cmax: f64,
     pub dtol: f64,
     pub etol: f64,
@@ -75,6 +83,9 @@ impl Default for Control {
             step_size: 0.1,
             max_refs: 15,
             max_ups: 10,
+            qn: None,
+            max_buffer_size: 0,
+            cycle_buffer: true,
             cmax: 1e5,
             dtol: 0.001,
             etol: 0.01,
@@ -89,6 +100,38 @@ impl Default for Control {
             symmetric: true,
             symmetric_preferred: false,
             stepper: None,
+        }
+    }
+}
+
+/// Quasi-Newton method (FEBio's `qn_method` type).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QnMethod {
+    /// FECore/BFGSSolver.cpp
+    Bfgs,
+    /// FECore/FEBroydenStrategy.cpp (FEBio's choice for unsymmetric problems)
+    Broyden,
+}
+
+impl QnMethod {
+    fn parse(v: &str) -> Result<Self, String> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "0" | "bfgs" => Ok(QnMethod::Bfgs),
+            "1" | "broyden" => Ok(QnMethod::Broyden),
+            o => Err(format!(
+                "quasi-Newton method '{o}' not supported (BFGS, Broyden)"
+            )),
+        }
+    }
+}
+
+impl Control {
+    /// the update buffer size (FEBio: `max_buffer_size`, or `max_ups` when 0)
+    fn bufsize(&self) -> usize {
+        if self.max_buffer_size > 0 {
+            self.max_buffer_size
+        } else {
+            self.max_ups.max(1)
         }
     }
 }
@@ -178,22 +221,17 @@ impl Control {
                         return Err(format!("analysis '{a}' not supported (static only)"));
                     }
                 }
-                "qnmethod" => {
-                    if !matches!(v.to_ascii_lowercase().as_str(), "0" | "bfgs") {
-                        return Err(format!("qnmethod '{v}' not supported (BFGS only)"));
-                    }
-                }
+                "qnmethod" => self.qn = Some(QnMethod::parse(v)?),
                 "qn_method" => {
-                    if k.attr("type")
-                        .is_some_and(|t| !t.eq_ignore_ascii_case("BFGS"))
-                    {
-                        return Err("qn_method: BFGS only".into());
+                    if let Some(t) = k.attr("type") {
+                        self.qn = Some(QnMethod::parse(t)?);
                     }
                     for q in &k.children {
                         match q.name.as_str() {
                             "max_ups" => self.max_ups = num(q)? as usize,
                             "cmax" => self.cmax = num(q)?,
-                            "max_buffer_size" | "cycle_buffer" => {}
+                            "max_buffer_size" => self.max_buffer_size = num(q)? as usize,
+                            "cycle_buffer" => self.cycle_buffer = flag(q.text.trim())?,
                             o => return Err(format!("qn_method <{o}> not supported")),
                         }
                     }
@@ -554,10 +592,16 @@ pub struct StaticSolver<'a> {
     nthreads: usize,
     /// per block and element: matrix positions of the element matrix entries
     ecache: Vec<Vec<Vec<u32>>>,
-    // quasi-Newton state
+    // quasi-Newton state: BFGS vectors v, w; Broyden vectors r (in v) and delta (in w)
     v: Vec<Vec<f64>>,
     w: Vec<Vec<f64>>,
     nups: usize,
+    /// Broyden: 1 / (delta . r) per buffer slot
+    rho: Vec<f64>,
+    /// Broyden: the partly updated solve carried from the update to the next solve
+    q: Vec<f64>,
+    /// Broyden: the next solve starts from its right-hand side (FEBio's m_bnewStep)
+    qn_new: bool,
     fd: Vec<f64>,
     force_reform: bool,
     nref: usize,
@@ -1023,6 +1067,9 @@ impl<'a> StaticSolver<'a> {
             v: Vec::new(),
             w: Vec::new(),
             nups: 0,
+            rho: Vec::new(),
+            q: Vec::new(),
+            qn_new: true,
             fd: vec![0.0; neq],
             force_reform: true,
             nref: 0,
@@ -2142,10 +2189,13 @@ impl<'a> StaticSolver<'a> {
     }
 
     fn bfgs_solve_inner(&mut self, b: &[f64]) -> Result<Vec<f64>, StepError> {
+        if self.qn() == QnMethod::Broyden {
+            return self.broyden_solve(b);
+        }
         let mut tmp = b.to_vec();
-        let bufsize = self.ctrl.max_ups.max(1);
+        let bufsize = self.ctrl.bufsize();
         let nups = self.nups.min(bufsize);
-        let n0 = if self.nups > bufsize {
+        let n0 = if self.nups > bufsize && self.ctrl.cycle_buffer {
             self.nups % bufsize
         } else {
             0
@@ -2172,11 +2222,29 @@ impl<'a> StaticSolver<'a> {
         Ok(x)
     }
 
+    /// the quasi-Newton method in use (FEBiphasicSolver defaults to Broyden)
+    fn qn(&self) -> QnMethod {
+        self.ctrl.qn.unwrap_or(if self.biphasic {
+            QnMethod::Broyden
+        } else {
+            QnMethod::Bfgs
+        })
+    }
+
     /// BFGSSolver::Update; false when the stiffness must be reformed
-    fn bfgs_update(&mut self, s: f64, ui: &[f64], r0: &[f64], r1: &[f64]) -> bool {
+    fn bfgs_update(
+        &mut self,
+        s: f64,
+        ui: &[f64],
+        r0: &[f64],
+        r1: &[f64],
+    ) -> Result<bool, StepError> {
         let maxups = self.ctrl.max_ups;
         if maxups == 0 || self.nups >= maxups - 1 {
-            return false;
+            return Ok(false);
+        }
+        if self.qn() == QnMethod::Broyden {
+            return self.broyden_update(s, ui, r1).map(|()| true);
         }
         let n = ui.len();
         let d: Vec<f64> = ui.iter().map(|v| s * v).collect();
@@ -2188,20 +2256,102 @@ impl<'a> StaticSolver<'a> {
         let r = dg / dh;
         let c = r.abs().sqrt();
         if c > self.ctrl.cmax {
-            return false;
+            return Ok(false);
         }
-        let bufsize = maxups;
+        let bufsize = self.ctrl.bufsize();
         if self.v.len() != bufsize {
             self.v = vec![vec![0.0; n]; bufsize];
             self.w = vec![vec![0.0; n]; bufsize];
         }
-        let k = self.nups % bufsize;
-        for i in 0..n {
-            self.v[k][i] = -h[i] * c - g[i];
-            self.w[k][i] = d[i] * dgi;
+        if self.nups < bufsize || self.ctrl.cycle_buffer {
+            let k = self.nups % bufsize;
+            for i in 0..n {
+                self.v[k][i] = -h[i] * c - g[i];
+                self.w[k][i] = d[i] * dgi;
+            }
         }
         self.nups += 1;
-        true
+        Ok(true)
+    }
+
+    /// q += rho_n (delta_n . q) (delta_n - r_n) for buffer slots n0, n0+1, ... (count of them)
+    fn broyden_apply(&mut self, n0: usize, count: usize) {
+        let bufsize = self.ctrl.bufsize();
+        for j in 0..count {
+            let n = (n0 + j) % bufsize;
+            let g = self.rho[n] * dot(&self.w[n], &self.q);
+            let (d, r) = (&self.w[n], &self.v[n]);
+            for (i, qi) in self.q.iter_mut().enumerate() {
+                *qi += g * (d[i] - r[i]);
+            }
+        }
+    }
+
+    /// FEBroydenStrategy::SolveEquations. After an update the solve continues from the
+    /// vector the update formed (from the new residual, which is b); after a reformation, a
+    /// new time step or an augmentation it starts from b.
+    fn broyden_solve(&mut self, b: &[f64]) -> Result<Vec<f64>, StepError> {
+        let n = b.len();
+        if self.nups == 0 {
+            let mut x = vec![0.0; n];
+            self.lin.solve(&mut x, b).map_err(StepError::Linear)?;
+            self.qn_new = false;
+            return Ok(x);
+        }
+        let bufsize = self.ctrl.bufsize();
+        let nups = self.nups.min(bufsize);
+        let (n0, n1) = if self.nups > bufsize && self.ctrl.cycle_buffer {
+            (self.nups % bufsize, (self.nups - 1) % bufsize)
+        } else {
+            (0, nups - 1)
+        };
+        if self.qn_new {
+            self.q = vec![0.0; n];
+            self.lin.solve(&mut self.q, b).map_err(StepError::Linear)?;
+            self.broyden_apply(n0, nups - 1);
+            self.qn_new = false;
+        }
+        let rho = self.rho[n1] * dot(&self.w[n1], &self.q);
+        let (d, r) = (&self.w[n1], &self.v[n1]);
+        let x: Vec<f64> = (0..n).map(|i| self.q[i] + rho * (d[i] - r[i])).collect();
+        if x.iter().any(|v| v.is_nan()) {
+            return Err(StepError::NaN);
+        }
+        Ok(x)
+    }
+
+    /// FEBroydenStrategy::Update (after the max_ups check)
+    fn broyden_update(&mut self, s: f64, ui: &[f64], r1: &[f64]) -> Result<(), StepError> {
+        let n = ui.len();
+        let bufsize = self.ctrl.bufsize();
+        if self.v.len() != bufsize || self.rho.len() != bufsize {
+            self.v = vec![vec![0.0; n]; bufsize];
+            self.w = vec![vec![0.0; n]; bufsize];
+            self.rho = vec![0.0; bufsize];
+        }
+        let t0 = Instant::now();
+        self.q = vec![0.0; n];
+        let solved = self.lin.solve(&mut self.q, r1).map_err(StepError::Linear);
+        self.prof.solve += t0.elapsed().as_secs_f64();
+        solved?;
+        if self.nups < bufsize || self.ctrl.cycle_buffer {
+            let full = self.nups >= bufsize;
+            let nups = if full { bufsize - 1 } else { self.nups };
+            let n0 = if full { (self.nups + 1) % bufsize } else { 0 };
+            let n1 = if full { self.nups % bufsize } else { self.nups };
+            self.broyden_apply(n0, nups);
+            let mut rhoi = 0.0;
+            for i in 0..n {
+                let ri = self.q[i] - ui[i];
+                let di = -s * ui[i];
+                self.v[n1][i] = ri;
+                self.w[n1][i] = di;
+                rhoi += di * ri;
+            }
+            self.rho[n1] = 1.0 / rhoi;
+        }
+        self.nups += 1;
+        Ok(())
     }
 
     /// FELineSearch::DoLineSearch; updates the state to ui * s and returns (s, R1)
@@ -2299,6 +2449,8 @@ impl<'a> StaticSolver<'a> {
             breform = true;
             self.force_reform = false;
         }
+        // PreSolveUpdate
+        self.qn_new = true;
         if breform {
             self.reform(&ui, t)?;
         }
@@ -2413,6 +2565,8 @@ impl<'a> StaticSolver<'a> {
                     if !conv {
                         self.update_contact();
                         r0 = self.residual(t)?;
+                        // PreSolveUpdate
+                        self.qn_new = true;
                     }
                 }
                 niter += 1;
@@ -2432,7 +2586,7 @@ impl<'a> StaticSolver<'a> {
                 reform = true;
             }
             // QNUpdate
-            if !reform && !self.bfgs_update(s, &uv, &r0, &r1) {
+            if !reform && !self.bfgs_update(s, &uv, &r0, &r1)? {
                 reform = true;
             }
             if reform {
@@ -2789,6 +2943,7 @@ impl<'a> StaticSolver<'a> {
                             self.force_reform = true;
                             self.v.clear();
                             self.w.clear();
+                            self.rho.clear();
                         }
                         _ => return Err(format!("failed to converge at time {t}: {e:?}")),
                     }

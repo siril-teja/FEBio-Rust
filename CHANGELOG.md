@@ -12,6 +12,19 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.9.0] - 2026-12-13
+
+### Added
+- **Broyden quasi-Newton** (ROADMAP 4.1d): a port of FEBio's `FEBroydenStrategy`. It is selected by `<qnmethod>1</qnmethod>` / `BROYDEN` or `<qn_method type="Broyden">`, and is the default for biphasic analyses, as in FEBio's biphasic solver. JFNK is refused.
+- `max_buffer_size` and `cycle_buffer` are now honoured for both BFGS and Broyden. They used to be accepted and ignored; the defaults (buffer = `max_ups`, cycling) are unchanged.
+- Validation: the 21 test-suite models febio-rs runs were switched to Broyden and run through febio-rs and C++ FEBio (`rust/bench/testsuite/qn_check.py`).
+  - 18 give identical time steps, iterations, residual evaluations and reformations.
+  - co16 and co21 are the known round-off-sensitive friction models.
+  - co20 (two-pass friction) agrees with FEBio's Broyden update denominators to 1e-12 to 4e-10 (relative) over the first ten updates. It then splits at a line search with s ≈ 0.17: 740 vs 745 iterations. Changing only the summation order of the update already moves that iterate by 1e-6, so this is round-off amplification, not a porting difference.
+- Unit test: BFGS, Broyden, short and non-cycling buffers all reach the same equilibrium, and both control forms parse.
+
+BFGS arithmetic is unchanged: the FEBio test-suite check is identical (16 models with identical statistics), and the Finley models (`qnmethod` 0) take the same path. No current test-suite model is unblocked by Broyden alone: each of the suite's Broyden models also needs another unsupported feature (co44–co48 now need only sliding-elastic friction, ROADMAP 4.8d).
+
 ## [3.8.1] - 2026-12-13
 
 ### Fixed
