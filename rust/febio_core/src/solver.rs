@@ -491,6 +491,9 @@ pub struct StepInfo {
     pub retries: usize,
 }
 
+/// squared residual-norm ratio above which a converged test is rejected (1e10 in norm)
+const DIVERGED_RESIDUAL: f64 = 1e20;
+
 /// Why a step failed (FEBio's exceptions).
 #[derive(Debug)]
 #[allow(dead_code)]
@@ -499,6 +502,8 @@ enum StepError {
     MaxReformations,
     NaN,
     MaxResidual,
+    /// a converged test passed at a residual far above the step's initial one
+    Diverged,
     Linear(String),
 }
 
@@ -2304,6 +2309,8 @@ impl<'a> StaticSolver<'a> {
         let (mut norm_ri, mut norm_ei, mut norm_em) = (0.0f64, 0.0f64, 0.0f64);
         // first displacement increment norm: the log's INITIAL displacement norm
         let mut norm_u0 = 0.0f64;
+        // the step's first residual norm, kept when divergence resets the reference norms
+        let mut norm_r00 = 0.0f64;
         let mut niter = 0;
         let mut naug = 0;
         loop {
@@ -2339,6 +2346,7 @@ impl<'a> StaticSolver<'a> {
             }
             if niter == 0 {
                 norm_u0 = normu;
+                norm_r00 = norm_ri;
             }
             if c.rtol > 0.0 && norm_r1 > c.rtol * norm_ri {
                 conv = false;
@@ -2360,6 +2368,14 @@ impl<'a> StaticSolver<'a> {
             }
             if !conv && c.max_residual > 0.0 && norm_r1 >= c.max_residual {
                 return Err(StepError::MaxResidual);
+            }
+            // Divergence resets the reference norms to the diverged state (as FEBio does), so
+            // with rtol = 0 a diverged iterate can pass the energy and displacement tests.
+            // Never accept a state whose residual is 1e10 times (in norm) the step's first
+            // one: fail the step and let the time stepper retry (FEBio usually gets there
+            // by a negative Jacobian, depending on round-off).
+            if conv && norm_r00 > 0.0 && norm_r1 > DIVERGED_RESIDUAL * norm_r00 {
+                return Err(StepError::Diverged);
             }
             if self.logging() {
                 let e = |v: f64| fmt_e(v);
