@@ -12,6 +12,11 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.7.2] - 2026-12-13
+
+### Changed
+- OPEN_ITEMS: E3 (static linking into the C++ host) closed as moot and E5 (Rust as default) marked superseded by ROADMAP 5.4, since the release is the standalone Rust core and the C++ host is reference only. E4 (portability) done for Linux x86_64/aarch64 and macOS arm64, with the note that faer's run-time SIMD selection can change the last bits between CPU instruction sets; Windows stays unsupported. V4 (C++ host coverage, beams) closed and reframed as Rust-core coverage via the test-suite report (V5).
+
 ## [3.7.1] - 2026-12-13
 
 ### Fixed
