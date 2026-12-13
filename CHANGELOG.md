@@ -12,6 +12,11 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.8.1] - 2026-12-13
+
+### Fixed
+- **Diverged iterates accepted as converged** (OPEN_ITEMS V6). When a step diverges, FEBio resets the reference norms to the diverged state, so with `rtol` = 0 a diverged iterate can pass the energy and displacement tests. febio-rs now fails a step whose converged residual is more than 1e10 times (in norm) the step's first residual, and the time stepper retries it. Finley 49F L1–L5 hybrid as loaded (no `max_residual`) used to fail with a negative Jacobian at t ≈ 1.69; it now follows C++ FEBio's step sequence through the step-17 retries and completes: 102 steps, 655 iterations, ROM 18.4079322743°, IDP L1–2 0.207269541515, facet force L3–4 0.222159918771, identical to the `max_residual` = 1e20 gate run (4 threads, 791 s). The FEBio test-suite check is unchanged (16 models with identical statistics).
+
 ## [3.8.0] - 2026-12-13
 
 ### Added
