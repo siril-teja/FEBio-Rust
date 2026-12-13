@@ -12,6 +12,22 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.8.0] - 2026-12-13
+
+### Added
+- **Coulomb friction for node-on-facet contact** (`sliding-node-on-facet` / `sliding_with_gaps` with `fric_coeff` and `fric_penalty`; ROADMAP 4.8c). It is a port of FEBio's `FESlidingInterface` friction:
+  - penalty-regularized trial traction in the secondary facet's parametric coordinates, with the reference metric;
+  - return map onto the Coulomb cone μ t_n;
+  - traction multipliers updated by the augmentations;
+  - frictional data carried over when a node moves to another facet;
+  - FEBio's stick tangent (`ktmult` = 0, FEBio's default; other values are refused).
+
+  The frictional traction is included in the surface contact force (facet force QoI). FEBio test-suite models co17 (penalty), co18 (augmented Lagrangian) and co20 (two-pass) match FEBio's gold standards exactly in steps, iterations, residual evaluations and reformations, with data within 2e-12; they are added to the CI `--check` list. co16 and co21 are round-off sensitive (stick-slip at μ = 0.99; an exact edge tie). FEBio's own build here also misses co16's gold standard. Their data values agree to 8e-6 and 3e-7; the report explains both.
+- Unit tests: the stick stiffness matches finite differences of the friction forces, and a sliding facet carries a tangential force of exactly μ times the normal force, opposing the slip.
+
+### Fixed
+- **Node-on-facet re-projection** when a node leaves its facet. The new closest-point search now starts from the node's current position, as in FEBio, which only uses `q` as an output. It used to start from the node's projection onto the old facet's extended surface, which could pick a different facet or drop the node from contact. On test-suite co20 without friction, the first Newton iteration now gives FEBio's residual, and co20 with friction matches its gold standard. Finley 49F L1–L5 hybrid (node-on-facet, frictionless; gate settings, 4 threads) is unchanged: 102 steps and 655 iterations as before, ROM 18.4079322743°, IDP L1–2 0.207269541515, facet force L3–4 0.222159918771, all within 6e-12 of the 4.11 gate run; wall time 785 s.
+
 ## [3.7.3] - 2026-12-13
 
 ### Fixed

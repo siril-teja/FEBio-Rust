@@ -27,7 +27,8 @@
 //! 4.8: [`contact`] also covers FEBio's `sliding2` interface (elastic surfaces), and tri6
 //! contact facets.
 //!
-//! [`node_facet`]: FEBio's node-on-facet sliding contact (`sliding_with_gaps`).
+//! [`node_facet`]: FEBio's node-on-facet sliding contact (`sliding_with_gaps`), with
+//! optional Coulomb friction.
 //!
 //! 4.1a: [`solver`]: FEBio's static solution loop (time stepping, BFGS, line search,
 //! convergence, reformations) for solids, springs, pressure loads and nodal boundary

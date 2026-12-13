@@ -36,6 +36,15 @@ SHA = "91b07ac566a3338cd4ce2e934411c4e7f5ea8e41"
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 RTOL = 1e-6  # data value agreement
+# models whose counts differ from the gold standard for a known, investigated reason
+NOTES = {
+    "co16": "Coulomb stick-slip (mu = 0.99) on one symmetric facet pair: round-off differences grow "
+            "exponentially over the run. FEBio's own Linux build here (PARDISO) gives "
+            "[50, 496, 756, 67], also not the gold standard; data within 8e-6.",
+    "co21": "Two-pass friction; a separated node projects exactly onto an edge shared by two "
+            "facets at equal distance, and the facet picked depends on the last bit of the "
+            "positions (FEBio keeps the first). Off by one iteration; data within 3e-7.",
+}
 
 
 def fetch(src):
@@ -194,6 +203,11 @@ def main():
         w(f"| {name} | {ours} | {ref if ref else '—'} | "
           f"{'—' if ok is None else ('same' if ok else 'differs')} | "
           f"{'—' if rel is None else f'{rel:.1e}'} |")
+    notes = [(n, NOTES[n]) for n, _, _, ok, _ in rows if ok is False and n in NOTES]
+    if notes:
+        w("\nNotes on models whose statistics differ:\n")
+        for n, t in notes:
+            w(f"- {n}: {t}")
     if errored:
         w("\n## Error terminations\n")
         for r in errored:

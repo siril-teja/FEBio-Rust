@@ -1,5 +1,6 @@
 //! Node-on-facet sliding contact: FEBio's `sliding-node-on-facet` interface
-//! (FEBioMech/FESlidingInterface.cpp; `sliding_with_gaps` in 2.5 files), frictionless.
+//! (FEBioMech/FESlidingInterface.cpp; `sliding_with_gaps` in 2.5 files), with optional
+//! Coulomb friction.
 //!
 //! * Each node of the primary surface (and, with `two_pass`, of the secondary one) is
 //!   projected onto the closest point of the opposite surface with FEBio's closest-point
@@ -13,9 +14,15 @@
 //! * Nodal integration on the reference surface: every facet contributes, at each of its
 //!   nodes, t_n = <lambda + eps g> times (nu on the node, -H nu on the secondary facet)
 //!   times its reference area weight (det J0 w at the node, FEBio's nodal rules).
-//! * Stiffness: FEBio's frictionless ContactNodalStiffness (consistent linearization with
+//! * Stiffness: FEBio's ContactNodalStiffness (consistent linearization with
 //!   the curvature terms, scaled by `knmult`).
 //! * Augmented Lagrangian updates and the reported pressure (UpdateContactPressures).
+//! * Friction (`fric_coeff` mu and `fric_penalty` eps_f both > 0): penalty-regularized
+//!   Coulomb friction in the secondary facet's parametric coordinates. The trial traction
+//!   is T = L_t + eps_f M0 (rs - rs_p) (M0 the reference metric at the projection), with a
+//!   return map onto |T| <= mu t_n. L_t is updated, and rs_p reset, by the augmentations
+//!   (with the penalty method rs_p is only set when a node comes into contact, as FEBio
+//!   does). The tangential stiffness is FEBio's stick term (ktmult = 0 only).
 #![allow(clippy::needless_range_loop)]
 use crate::contact::ContactMatrix;
 use crate::model::{ElemType, Model, Node};
@@ -57,6 +64,10 @@ pub struct NodePoint {
     pub eps: f64,
     /// reported contact pressure
     pub ln: f64,
+    /// frictional traction multipliers (covariant components)
+    pub lt: [f64; 2],
+    /// reference metric of the secondary facet at the projection
+    pub m: [[f64; 2]; 2],
 }
 
 impl Default for NodePoint {
@@ -70,6 +81,8 @@ impl Default for NodePoint {
             lm: 0.0,
             eps: 1.0,
             ln: 0.0,
+            lt: [0.0; 2],
+            m: [[0.0; 2]; 2],
         }
     }
 }
@@ -518,6 +531,17 @@ pub struct NodeFacetParams {
     pub minaug: usize,
     pub maxaug: usize,
     pub knmult: f64,
+    /// friction coefficient
+    pub mu: f64,
+    /// friction penalty
+    pub epsf: f64,
+}
+
+impl NodeFacetParams {
+    /// friction is active when both mu and the friction penalty are positive
+    pub fn friction(&self) -> bool {
+        self.mu * self.epsf > 0.0
+    }
 }
 
 impl Default for NodeFacetParams {
@@ -534,6 +558,8 @@ impl Default for NodeFacetParams {
             minaug: 0,
             maxaug: 10,
             knmult: 1.0,
+            mu: 0.0,
+            epsf: 0.0,
         }
     }
 }
@@ -547,6 +573,8 @@ pub struct NodeOnFacet {
     pub secondary: NodeSurface,
     /// gap norm of the previous augmentation
     normg0: f64,
+    /// reference node positions (friction only)
+    x0: Vec<[f64; 3]>,
 }
 
 fn flag(v: &str) -> Result<bool, String> {
@@ -575,7 +603,13 @@ impl NodeOnFacet {
             primary,
             secondary,
             normg0: 0.0,
+            x0: Vec::new(),
         }
+    }
+
+    /// set the reference node positions (needed with friction)
+    pub fn set_reference(&mut self, x0: &[[f64; 3]]) {
+        self.x0 = x0.to_vec();
     }
 
     /// all `sliding_with_gaps` / `sliding-node-on-facet` interfaces of `<Contact>`
@@ -605,7 +639,6 @@ impl NodeOnFacet {
                 NodeSurface::new(s, f)
             };
             let mut p = NodeFacetParams::default();
-            let mut mu = 0.0;
             for k in &c.children {
                 let v = &k.text;
                 match k.name.as_str() {
@@ -620,9 +653,9 @@ impl NodeOnFacet {
                     "minaug" => p.minaug = num(k)? as usize,
                     "maxaug" => p.maxaug = num(k)? as usize,
                     "knmult" => p.knmult = num(k)?,
-                    "fric_coeff" => mu = num(k)?,
-                    // friction stiffness parameters, inactive without friction
-                    "fric_penalty" | "ktmult" => {}
+                    "fric_coeff" => p.mu = num(k)?,
+                    "fric_penalty" => p.epsf = num(k)?,
+                    "ktmult" if num(k)? == 0.0 => {}
                     "seg_up" if num(k)? == 0.0 => {}
                     "node_reloc" | "update_penalty" if flag(v) == Ok(false) => {}
                     o => {
@@ -633,10 +666,12 @@ impl NodeOnFacet {
                     }
                 }
             }
-            if mu != 0.0 {
-                return Err(format!("{ty} {name}: friction not supported"));
+            let fric = p.friction();
+            let mut c = NodeOnFacet::new(&name, p, surf(pn)?, surf(sn)?);
+            if fric {
+                c.set_reference(&m.nodes);
             }
-            out.push(NodeOnFacet::new(&name, p, surf(pn)?, surf(sn)?));
+            out.push(c);
         }
         Ok(out)
     }
@@ -682,9 +717,10 @@ impl NodeOnFacet {
     /// (FEBio's `Update`; segment updates every iteration)
     pub fn update(&mut self, x: &[[f64; 3]]) {
         let p = self.params.clone();
-        project(&mut self.primary, &self.secondary, x, &p);
+        let x0 = &self.x0;
+        project(&mut self.primary, &self.secondary, x0, x, &p);
         if p.two_pass {
-            project(&mut self.secondary, &self.primary, x, &p);
+            project(&mut self.secondary, &self.primary, x0, x, &p);
         }
         self.update_pressures();
     }
@@ -742,6 +778,17 @@ impl NodeOnFacet {
                             f[mn][i] -= tn * h[b] * d.nu[i] * da;
                         }
                     }
+                    if p.friction() {
+                        // tangential traction (ContactNodalForce)
+                        let g = geometry(ms, pme, d, x);
+                        let tt = friction_traction(d, p.epsf, p.mu, tn).0;
+                        for (k, &a) in std::iter::once(&node).chain(&ms.facets[pme]).enumerate() {
+                            for i in 0..3 {
+                                let l = 3 * k + i;
+                                f[a][i] -= (tt[0] * g.d1[l] + tt[1] * g.d2[l]) * da;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -756,7 +803,8 @@ impl NodeOnFacet {
             let (pts, w) = nodal_rule(&s.kind);
             for fi in 0..s.facets.len() {
                 for (n, pt) in pts.iter().enumerate() {
-                    let ln = s.data[s.lnode[fi][n]].ln;
+                    let sd = &s.data[s.lnode[fi][n]];
+                    let ln = sd.ln;
                     let a = ref_area(s, fi, *pt, x0);
                     let (_, _, gr, gs) = s.eval(fi, pt[0], pt[1], x);
                     let c = [
@@ -768,13 +816,23 @@ impl NodeOnFacet {
                     for i in 0..3 {
                         out[k][i] += c[i] / cn * ln * w[n] * a;
                     }
+                    if self.params.friction() {
+                        // frictional traction -L_t on the contravariant basis
+                        let mi = inv2(&metric(&gr, &gs));
+                        let (t1, t2) = (-sd.lt[0], -sd.lt[1]);
+                        for i in 0..3 {
+                            let e0 = gr[i] * mi[0][0] + gs[i] * mi[0][1];
+                            let e1 = gr[i] * mi[1][0] + gs[i] * mi[1][1];
+                            out[k][i] += (e0 * t1 + e1 * t2) * w[n] * a;
+                        }
+                    }
                 }
             }
         }
         out
     }
 
-    /// FEBio's frictionless node stiffness: one (node + secondary facet) matrix per
+    /// FEBio's node stiffness (with friction: the stick term): one (node + secondary facet) matrix per
     /// facet node with a projection
     pub fn stiffness(&self, x0: &[[f64; 3]], x: &[[f64; 3]]) -> Vec<ContactMatrix> {
         let p = &self.params;
@@ -792,7 +850,7 @@ impl NodeOnFacet {
                     let d = &ss.data[m];
                     let Some(pme) = d.pme else { continue };
                     let da = ref_area(ss, fi, pts[n], x0) * w[n];
-                    let mut ke = node_stiffness(ms, pme, d, p.penalty * d.eps, p.knmult, x);
+                    let mut ke = node_stiffness(ms, pme, d, p, p.penalty * d.eps, x);
                     for row in ke.iter_mut() {
                         for v in row.iter_mut() {
                             *v *= da;
@@ -808,19 +866,27 @@ impl NodeOnFacet {
         out
     }
 
-    /// augmented Lagrangian update (FESlidingInterface::Augment, frictionless)
+    /// augmented Lagrangian update (FESlidingInterface::Augment)
     pub fn augment(&mut self, naug: usize) -> bool {
         let p = self.params.clone();
         if !p.laugon {
             return true;
         }
+        let fric = p.friction();
         let both = || [&self.primary, &self.secondary];
-        let norm_l0 = both()
+        let mut norm_l0 = both()
             .iter()
             .flat_map(|s| s.data.iter())
             .map(|d| d.lm * d.lm)
-            .sum::<f64>()
-            .sqrt();
+            .sum::<f64>();
+        if fric {
+            for s in both() {
+                for d in s.data.iter().filter(|d| d.pme.is_some()) {
+                    norm_l0 += tmt(&d.lt, &inv2(&d.m));
+                }
+            }
+        }
+        let norm_l0 = norm_l0.sqrt();
         let (mut norm_l1, mut normg1, mut ng) = (0.0, 0.0, 0usize);
         for s in both() {
             for d in &s.data {
@@ -829,6 +895,14 @@ impl NodeOnFacet {
                 if d.gap > 0.0 {
                     normg1 += d.gap * d.gap;
                     ng += 1;
+                }
+            }
+        }
+        if fric {
+            for s in both() {
+                for d in s.data.iter().filter(|d| d.pme.is_some()) {
+                    let (lt, _, _) = friction_traction(d, p.epsf, p.mu, d.lm);
+                    norm_l1 += tmt(&lt, &inv2(&d.m));
                 }
             }
         }
@@ -857,12 +931,10 @@ impl NodeOnFacet {
         if p.maxaug <= naug {
             conv = true;
         }
+        let x0 = &self.x0;
         if !conv {
-            for s in [&mut self.primary, &mut self.secondary] {
-                for d in s.data.iter_mut() {
-                    d.lm = (d.lm + p.penalty * d.eps * d.gap).max(0.0);
-                }
-            }
+            update_multipliers(&mut self.primary, &self.secondary, &p, x0);
+            update_multipliers(&mut self.secondary, &self.primary, &p, x0);
         } else {
             for s in [&mut self.primary, &mut self.secondary] {
                 for d in s.data.iter_mut() {
@@ -873,6 +945,88 @@ impl NodeOnFacet {
         self.normg0 = normg1;
         conv
     }
+}
+
+/// Augment's multiplier update of one surface: normal, then (with friction) the
+/// traction multipliers and the reference metric
+fn update_multipliers(s: &mut NodeSurface, ms: &NodeSurface, p: &NodeFacetParams, x0: &[[f64; 3]]) {
+    for d in s.data.iter_mut() {
+        d.lm = (d.lm + p.penalty * d.eps * d.gap).max(0.0);
+        if let (true, Some(pme)) = (p.friction(), d.pme) {
+            // traction multipliers: the return-mapped trial traction
+            let (lt, _, _) = friction_traction(d, p.epsf, p.mu, d.lm);
+            d.m = metric0(ms, pme, &d.rs, x0);
+            d.lt = lt;
+        }
+    }
+}
+
+/// inverse of a 2x2 matrix (mat2d::inverse)
+fn inv2(m: &[[f64; 2]; 2]) -> [[f64; 2]; 2] {
+    let di = 1.0 / (m[0][0] * m[1][1] - m[0][1] * m[1][0]);
+    [[m[1][1] * di, -m[0][1] * di], [-m[1][0] * di, m[0][0] * di]]
+}
+
+/// metric of the tangents t0, t1
+fn metric(t0: &[f64; 3], t1: &[f64; 3]) -> [[f64; 2]; 2] {
+    [[dot(t0, t0), dot(t0, t1)], [dot(t1, t0), dot(t1, t1)]]
+}
+
+/// T . Mi . T
+fn tmt(t: &[f64; 2], mi: &[[f64; 2]; 2]) -> f64 {
+    t[0] * (mi[0][0] * t[0] + mi[0][1] * t[1]) + t[1] * (mi[1][0] * t[0] + mi[1][1] * t[1])
+}
+
+/// FESurface::Metric0: reference metric of facet f at rs
+fn metric0(s: &NodeSurface, f: usize, rs: &[f64; 2], x0: &[[f64; 3]]) -> [[f64; 2]; 2] {
+    let (_, _, t0, t1) = s.eval(f, rs[0], rs[1], x0);
+    metric(&t0, &t1)
+}
+
+/// trial friction traction L_t + scale M (rs - rs_p), return-mapped onto mu tn;
+/// also returns the trial value of T.Mi.T and whether the point sticks
+fn friction_traction(d: &NodePoint, scale: f64, mu: f64, tn: f64) -> ([f64; 2], f64, bool) {
+    let mk = &d.m;
+    let (dr, ds) = (d.rs[0] - d.rsp[0], d.rs[1] - d.rsp[1]);
+    let mut t = [
+        d.lt[0] + scale * (mk[0][0] * dr + mk[0][1] * ds),
+        d.lt[1] + scale * (mk[1][0] * dr + mk[1][1] * ds),
+    ];
+    let tmt = tmt(&t, &inv2(mk));
+    let stick = tmt.sqrt() - mu * tn <= 0.0;
+    if !stick {
+        let sq = tmt.sqrt();
+        t = [mu * tn * t[0] / sq, mu * tn * t[1] / sq];
+    }
+    (t, tmt, stick)
+}
+
+/// FECore's MapFrictionData: a node moved from facet eo to facet en of ms; project the
+/// previous point onto en and carry the traction multipliers over (reference bases)
+fn map_friction(
+    d: &mut NodePoint,
+    ms: &NodeSurface,
+    eo: usize,
+    en: usize,
+    x0: &[[f64; 3]],
+    x: &[[f64; 3]],
+) {
+    let (ro, so) = (d.rsp[0], d.rsp[1]);
+    let (xn, _, _, _) = ms.eval(eo, ro, so, x);
+    let mut rsp = d.rsp;
+    ms.project_to_facet(en, &xn, &mut rsp, x);
+    d.rsp = rsp;
+    // contravariant reference basis of eo at the old point, covariant of en at rs
+    let (_, _, a0, a1) = ms.eval(eo, ro, so, x0);
+    let mi = inv2(&metric(&a0, &a1));
+    let (_, _, b0, b1) = ms.eval(en, d.rs[0], d.rs[1], x0);
+    let mut t = [0.0; 3];
+    for i in 0..3 {
+        let to0 = a0[i] * mi[0][0] + a1[i] * mi[0][1];
+        let to1 = a0[i] * mi[1][0] + a1[i] * mi[1][1];
+        t[i] = to0 * d.lt[0] + to1 * d.lt[1];
+    }
+    d.lt = [dot(&t, &b0), dot(&t, &b1)];
 }
 
 /// reference area weight det J0 at parametric point pt of facet f
@@ -889,7 +1043,13 @@ fn ref_area(s: &NodeSurface, f: usize, pt: [f64; 2], x0: &[[f64; 3]]) -> f64 {
 }
 
 /// FESlidingInterface::ProjectSurface (segment updates on, no node relocation)
-fn project(ss: &mut NodeSurface, ms: &NodeSurface, x: &[[f64; 3]], p: &NodeFacetParams) {
+fn project(
+    ss: &mut NodeSurface,
+    ms: &NodeSurface,
+    x0: &[[f64; 3]],
+    x: &[[f64; 3]],
+    p: &NodeFacetParams,
+) {
     for i in 0..ss.nodes.len() {
         let node = ss.nodes[i];
         let xn = x[node];
@@ -902,10 +1062,15 @@ fn project(ss: &mut NodeSurface, ms: &NodeSurface, x: &[[f64; 3]], p: &NodeFacet
             d.rs = rs;
             if !ms.inside(&rs, p.search_tol) {
                 d.rs = [0.0, 0.0];
-                pme = match ms.project_node(node, &q, p.search_tol, p.search_radius, x) {
+                // FEClosestPointProjection::Project(node, q, rs): a fresh search from the
+                // node's position (q is only an output there)
+                pme = match ms.project_node(node, &xn, p.search_tol, p.search_radius, x) {
                     Some((f, rs, qq)) => {
                         d.rs = rs;
                         q = qq;
+                        if p.friction() {
+                            map_friction(&mut d, ms, e, f, x0, x);
+                        }
                         Some(f)
                     }
                     None => None,
@@ -924,6 +1089,9 @@ fn project(ss: &mut NodeSurface, ms: &NodeSurface, x: &[[f64; 3]], p: &NodeFacet
         d.pme = pme;
         match pme {
             Some(e) => {
+                if p.friction() {
+                    d.m = metric0(ms, e, &d.rs, x0);
+                }
                 let (_, _, t0, t1) = ms.eval(e, d.rs[0], d.rs[1], x);
                 d.nu = unit(cross(&t0, &t1));
                 d.gap = -dot(&d.nu, &sub(&xn, &q));
@@ -931,27 +1099,29 @@ fn project(ss: &mut NodeSurface, ms: &NodeSurface, x: &[[f64; 3]], p: &NodeFacet
             None => {
                 d.gap = 0.0;
                 d.lm = 0.0;
+                d.lt = [0.0; 2];
             }
         }
         ss.data[i] = d;
     }
 }
 
-/// FESlidingInterface::ContactNodalStiffness, frictionless (without the area weight)
-fn node_stiffness(
-    ms: &NodeSurface,
-    pme: usize,
-    d: &NodePoint,
-    eps: f64,
-    knmult: f64,
-    x: &[[f64; 3]],
-) -> Vec<Vec<f64>> {
+/// contact vectors of a node on secondary facet pme (ContactNodalStiffness)
+struct Geometry {
+    n: Vec<f64>,
+    n1: Vec<f64>,
+    n2: Vec<f64>,
+    d1: Vec<f64>,
+    d2: Vec<f64>,
+    mi: [[f64; 2]; 2],
+    kc: [[f64; 2]; 2],
+}
+
+fn geometry(ms: &NodeSurface, pme: usize, d: &NodePoint, x: &[[f64; 3]]) -> Geometry {
     let nm = ms.facets[pme].len();
     let nd = 3 * (1 + nm);
     let (r, s) = (d.rs[0], d.rs[1]);
     let gap = d.gap;
-    let lm = d.lm;
-    let tn = (lm + eps * gap).max(0.0);
     let nu = d.nu;
     let (h, hr, hs) = facet_shape(&ms.kind, r, s);
     let (_, _, tau0, tau1) = ms.eval(pme, r, s, x);
@@ -972,12 +1142,8 @@ fn node_stiffness(
             n2[3 * (k + 1) + i] = -hs[k] * nu[i];
         }
     }
-    let m = [
-        [dot(&tau0, &tau0), dot(&tau0, &tau1)],
-        [dot(&tau1, &tau0), dot(&tau1, &tau1)],
-    ];
-    let di = 1.0 / (m[0][0] * m[1][1] - m[0][1] * m[1][0]);
-    let mi = [[m[1][1] * di, -m[0][1] * di], [-m[1][0] * di, m[0][0] * di]];
+    let m = metric(&tau0, &tau1);
+    let mi = inv2(&m);
     // curvature (FEBio uses K01 only below)
     let (grr, grs, gss) = shape_deriv2(&ms.kind);
     let mut kc = [[0.0; 2]; 2];
@@ -995,12 +1161,50 @@ fn node_stiffness(
     let det_a = a[0][0] * a[1][1] - a[0][1] * a[1][0];
     let mut d1 = vec![0.0; nd];
     let mut d2 = vec![0.0; nd];
-    let mut nb1 = vec![0.0; nd];
-    let mut nb2 = vec![0.0; nd];
     for k in 0..nd {
         d1[k] = (1.0 / det_a) * (a[1][1] * (t1[k] + gap * n1[k]) - a[0][1] * (t2[k] + gap * n2[k]));
         d2[k] = (1.0 / det_a) * (a[0][0] * (t2[k] + gap * n2[k]) - a[0][1] * (t1[k] + gap * n1[k]));
     }
+    Geometry {
+        n,
+        n1,
+        n2,
+        d1,
+        d2,
+        mi,
+        kc,
+    }
+}
+
+/// The fork's friction stiffness takes the stick/slip decision from a trial traction
+/// without the friction penalty factor (upstream FEBio later added it)
+const STICK_TRIAL_EPSF: bool = false;
+
+/// FESlidingInterface::ContactNodalStiffness (without the area weight)
+fn node_stiffness(
+    ms: &NodeSurface,
+    pme: usize,
+    d: &NodePoint,
+    p: &NodeFacetParams,
+    eps: f64,
+    x: &[[f64; 3]],
+) -> Vec<Vec<f64>> {
+    let knmult = p.knmult;
+    let gap = d.gap;
+    let lm = d.lm;
+    let tn = (lm + eps * gap).max(0.0);
+    let Geometry {
+        n,
+        n1,
+        n2,
+        d1,
+        d2,
+        mi,
+        kc,
+    } = geometry(ms, pme, d, x);
+    let nd = n.len();
+    let mut nb1 = vec![0.0; nd];
+    let mut nb2 = vec![0.0; nd];
     for k in 0..nd {
         nb1[k] = n1[k] - kc[0][1] * d2[k];
         nb2[k] = n2[k] - kc[0][1] * d1[k];
@@ -1018,6 +1222,24 @@ fn node_stiffness(
             sum *= tn * knmult;
             sum += eps * heavy * n[k] * n[l];
             ke[k][l] = sum;
+        }
+    }
+    // tangential stiffness, only for nodes in contact (gap >= 0); with ktmult = 0 only
+    // the stick term remains
+    if p.friction() && gap >= 0.0 {
+        let scale = if STICK_TRIAL_EPSF { p.epsf } else { 1.0 };
+        let (_, _, stick) = friction_traction(d, scale, p.mu, tn);
+        if stick {
+            let mk = &d.m;
+            for i in 0..nd {
+                for j in 0..nd {
+                    let kij = mk[0][0] * d1[i] * d1[j]
+                        + mk[0][1] * d1[i] * d2[j]
+                        + mk[1][0] * d2[i] * d1[j]
+                        + mk[1][1] * d2[i] * d2[j];
+                    ke[i][j] += p.epsf * kij;
+                }
+            }
         }
     }
     ke
