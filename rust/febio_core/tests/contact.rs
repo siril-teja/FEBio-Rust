@@ -49,6 +49,7 @@ fn pair_kind(h: f64, kind: SlidingKind) -> (SlidingElastic, Vec<[f64; 3]>) {
         },
         primary,
         secondary,
+        xp: Vec::new(),
     };
     for s in [&mut c.primary, &mut c.secondary] {
         for p in s.pts.iter_mut().flatten() {
@@ -224,8 +225,15 @@ fn reads_interfaces_and_auto_penalty() {
         .flatten()
         .all(|p| p.pme.is_none() && p.gap == 0.0));
     // unsupported options are refused
-    let bad = MODEL.replace("<tension>0</tension>", "<fric_coeff>0.2</fric_coeff>");
+    let bad = MODEL.replace("<tension>0</tension>", "<smooth_aug>1</smooth_aug>");
     assert!(SlidingElastic::from_model(&read_str(&bad).unwrap()).is_err());
+    // friction (fric_coeff, slip_tol) is read
+    let fr = MODEL.replace(
+        "<tension>0</tension>",
+        "<fric_coeff>0.2</fric_coeff><slip_tol>0.01</slip_tol>",
+    );
+    let c = SlidingElastic::from_model(&read_str(&fr).unwrap()).unwrap();
+    assert!(c[0].friction() && c[0].params.mu == 0.2 && c[0].params.slip_tol == 0.01);
 }
 
 /// assembled 24x24 contact stiffness and finite-difference -d(forces)/dx of a pair
@@ -376,6 +384,7 @@ fn tri6_facets_project() {
             primary: ContactSurface::new("p", &[(ElemType::Tri6, vec![0, 1, 2, 3, 4, 5])]).unwrap(),
             secondary: ContactSurface::new("s", &[(ElemType::Tri6, vec![6, 7, 8, 9, 10, 11])])
                 .unwrap(),
+            xp: Vec::new(),
         };
         for s in [&mut c.primary, &mut c.secondary] {
             for p in s.pts.iter_mut().flatten() {
@@ -399,4 +408,90 @@ fn tri6_facets_project() {
             assert!(close(fp, -0.02 * 0.5 * n[i], 1e-12));
         }
     }
+}
+
+/// Coulomb friction (ROADMAP 4.8d): a primary in contact with a secondary that moved by d
+/// during the step slips, and is dragged along d with mu times the normal force
+#[test]
+fn friction_slip_force_is_mu_times_normal_force() {
+    let mu = 0.3;
+    let (mut c, x) = pair(-0.05);
+    c.params.mu = mu;
+    assert!(c.friction());
+    let d = rot([0.02, 0.01, 0.0]);
+    // positions at the start of the step: the secondary d back
+    let mut x0 = x.clone();
+    for p in x0.iter_mut().skip(4) {
+        for i in 0..3 {
+            p[i] -= d[i];
+        }
+    }
+    c.prep_step(&x0);
+    c.update(&x);
+    let mut f = vec![[0.0; 3]; 8];
+    c.add_forces(&x, &mut f);
+    let n = rot([0.0, 0.0, 1.0]);
+    let fp: Vec<f64> = (0..3).map(|i| (0..4).map(|a| f[a][i]).sum()).collect();
+    let fs: Vec<f64> = (0..3).map(|i| (4..8).map(|a| f[a][i]).sum()).collect();
+    let fnorm: f64 = (0..3).map(|i| fp[i] * n[i]).sum();
+    let ft: Vec<f64> = (0..3).map(|i| fp[i] - fnorm * n[i]).collect();
+    let ftn = ft.iter().map(|v| v * v).sum::<f64>().sqrt();
+    assert!(close(fnorm, -0.15, 1e-12), "{fnorm}");
+    assert!(close(ftn, mu * 0.15, 1e-12), "{ftn}");
+    // along the secondary's motion
+    let dn = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let cosang: f64 = (0..3).map(|i| ft[i] * d[i]).sum::<f64>() / (ftn * dn);
+    assert!(close(cosang, 1.0, 1e-12), "{cosang}");
+    for i in 0..3 {
+        assert!((fp[i] + fs[i]).abs() < 1e-14);
+    }
+    for p in c.primary.pts.iter().flatten() {
+        assert!(!p.stick);
+    }
+    // the slip stiffness is FEBio's (knmult = 1) linearization
+    let (k, fd) = stiffness_and_fd(&c, &x);
+    let kmax = k.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
+    let worst = k
+        .iter()
+        .flatten()
+        .zip(fd.iter().flatten())
+        .fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
+    assert!(worst < 1e-6 * kmax, "slip: worst {worst:e} of {kmax:e}");
+}
+
+/// a point that sticks to its anchor carries the penalty traction of the vector gap, and its
+/// stiffness is the exact derivative of the stick forces
+#[test]
+fn friction_stick_stiffness_matches_finite_differences() {
+    let (mut c, x) = pair(-0.05);
+    c.params.mu = 5.0;
+    c.update(&x);
+    // anchors at the current projections, then the secondary moves a little in-plane
+    c.prep_step(&x);
+    let mut x1 = x.clone();
+    let d = rot([0.003, -0.002, 0.0]);
+    for p in x1.iter_mut().skip(4) {
+        for i in 0..3 {
+            p[i] += d[i];
+        }
+    }
+    let mut e = c.clone();
+    e.update(&x1);
+    let mut f = vec![[0.0; 3]; 8];
+    e.add_forces(&x1, &mut f);
+    assert!(e.primary.pts.iter().flatten().all(|p| p.stick));
+    let (k, fd) = stiffness_and_fd(&c, &x1);
+    let kmax = k.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
+    let worst = k
+        .iter()
+        .flatten()
+        .zip(fd.iter().flatten())
+        .fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
+    assert!(worst < 1e-6 * kmax, "stick: worst {worst:e} of {kmax:e}");
+    // friction with tension is refused, as in FEBio
+    let txt = MODEL.replace(
+        "<tension>0</tension>",
+        "<tension>1</tension><fric_coeff>0.2</fric_coeff>",
+    );
+    assert!(SlidingElastic::from_model(&read_str(&txt).unwrap()).is_err());
 }

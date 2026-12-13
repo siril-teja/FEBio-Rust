@@ -41,6 +41,13 @@ NOTES = {
     "co16": "Coulomb stick-slip (mu = 0.99) on one symmetric facet pair: round-off differences grow "
             "exponentially over the run. FEBio's own Linux build here (PARDISO) gives "
             "[50, 496, 756, 67], also not the gold standard; data within 8e-6.",
+    "co44": "Sliding-elastic stick-slip at mu = 0.99 (the sliding-elastic twin of co16): "
+            "FEBio's own build here gives [50, 419, 606, 60], one residual evaluation from "
+            "febio-rs; neither is the gold standard. Data within 2e-7.",
+    "co48": "Two-pass sliding-elastic friction with slip_tol = 0: at first contact the slip "
+            "increment of the secondary-pass points is zero, so their slip direction w/|w| is "
+            "set by round-off (|w| ~ 1e-15, of opposite sign in FEBio and febio-rs). Off by "
+            "one reformation; data within 2e-7.",
     "co21": "Two-pass friction; a separated node projects exactly onto an edge shared by two "
             "facets at equal distance, and the facet picked depends on the last bit of the "
             "positions (FEBio keeps the first). Off by one iteration; data within 3e-7.",

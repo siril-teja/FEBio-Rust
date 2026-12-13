@@ -2441,8 +2441,14 @@ impl<'a> StaticSolver<'a> {
                 ui[n as usize] = v - self.u[a][d];
             }
         }
-        // PrepStep's UpdateModel
+        // PrepStep's UpdateModel, then the contact interfaces' PrepStep (friction anchors)
         self.update_contact();
+        if self.sliding.iter().any(|c| c.friction()) {
+            let x = self.positions();
+            for c in &mut self.sliding {
+                c.prep_step(&x);
+            }
+        }
         // QNInit
         let mut breform = c.reform_each_time_step || c.max_ups == 0;
         if self.force_reform {

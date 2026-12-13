@@ -12,6 +12,26 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.10.0] - 2026-12-13
+
+### Added
+- **Coulomb friction for sliding-elastic contact** (`fric_coeff`, `slip_tol`; ROADMAP 4.8d). It is a port of `FESlidingElasticInterface` friction:
+  - The trial stick traction at the step's anchor point (projection at the start of the step), with stick when the tangential part is below μ times the normal part. A sticking point stays attached to its anchor; a tensile stick point is released.
+  - Slip traction −(ν + μ s₁) p, with the slip direction s₁ from the slip increment over the step, regularized by `slip_tol`.
+  - The stick and slip stiffness, with all of FEBio's higher-order terms (`knmult` = 1, as FEBio sets with friction).
+  - Augmented traction multipliers (stick: vector multiplier; slip: −(ν + μ s₁) λ).
+  - Friction in the reported pressures and tractions and in the surface contact force (facet force QoI). Friction with `tension` is refused, as in FEBio.
+- Test-suite results (all five models use Broyden, 3.9.0):
+  - co45, co46 and co47 match FEBio's gold standards exactly in steps, iterations, residual evaluations and reformations, with data within 2e-12. They are added to the CI `--check` list.
+  - co44 (μ = 0.99, the sliding-elastic twin of co16) takes the same iterations as FEBio's own build here (419) and one residual evaluation more (607 vs 606); neither is the gold standard (427).
+  - co48 is off by one reformation. Its secondary-pass points have a zero slip increment at first contact, so their slip direction is set by round-off: |w| ~ 1e-15, with opposite signs in FEBio and febio-rs. The primary pass agrees with FEBio's tractions to 1e-12.
+  - co44 and co48 data are within 2e-7; the report explains both.
+- Unit tests:
+  - A slipping surface carries exactly μ times the normal force, along the secondary's motion, with action equal to reaction.
+  - The slip and stick stiffnesses both match finite differences of the friction forces to 1e-6 of the largest entry.
+
+Frictionless sliding-elastic and sliding2 arithmetic is unchanged; the 16 previously gated test-suite models give the same results.
+
 ## [3.9.0] - 2026-12-13
 
 ### Added

@@ -16,6 +16,12 @@
 //!   · area / volume at the reference state, FEContactInterface::AutoPenalty).
 //! * Augmented Lagrangian updates lambda <- <lambda + eps g> (FEBio's `Augment`).
 //! * Stiffness: FEBio's frictionless slip stiffness (knmult = 0).
+//! * Coulomb friction (sliding-elastic, `fric_coeff`, `slip_tol`; ROADMAP 4.8d): FEBio's
+//!   ContactTraction. Points stick to their projection at the start of the step while the
+//!   trial traction lambda_t + eps (x_anchor - x) is inside the Coulomb cone, and otherwise
+//!   slip with t = -(nu + mu s1) p, s1 being the regularized slip direction over the step
+//!   (SlipTangent). Stick and slip stiffness with all of FEBio's terms (knmult = 1), and
+//!   augmented traction multipliers. The frictionless path is unchanged.
 //! * Reported contact pressure: <lambda + eps g>, plus, with `two_pass`, the opposite
 //!   surface's pressure interpolated at the projection (UpdateContactPressures).
 #![allow(clippy::needless_range_loop)]
@@ -39,14 +45,28 @@ pub struct ContactPoint {
     /// reported contact pressure and traction
     pub ln: f64,
     pub tr: [f64; 3],
+    /// friction: traction multiplier, vector gap of a sticking point, slip direction
+    pub lmt: [f64; 3],
+    pub dg: [f64; 3],
+    pub s1: [f64; 3],
+    /// friction: projection at the start of the time step
+    pub pmep: Option<usize>,
+    pub rsp: [f64; 2],
+    /// friction: the point sticks
+    pub stick: bool,
 }
 
 impl ContactPoint {
+    /// FEBio's ReleaseContactPoint
     fn release(&mut self) {
         self.pme = None;
         self.lmd = 0.0;
+        self.lmt = [0.0; 3];
+        self.dg = [0.0; 3];
         self.tr = [0.0; 3];
         self.ln = 0.0;
+        self.s1 = [0.0; 3];
+        self.stick = false;
     }
 }
 
@@ -647,6 +667,10 @@ pub struct SlidingElasticParams {
     pub offset: f64,
     /// sliding2: multiplier of the higher-order stiffness terms (default 1)
     pub knmult: f64,
+    /// sliding-elastic: Coulomb friction coefficient (`fric_coeff`)
+    pub mu: f64,
+    /// sliding-elastic: slip regularization as a fraction of the element size (`slip_tol`)
+    pub slip_tol: f64,
 }
 
 impl Default for SlidingElasticParams {
@@ -666,6 +690,8 @@ impl Default for SlidingElasticParams {
             maxaug: 10,
             offset: 0.0,
             knmult: 0.0,
+            mu: 0.0,
+            slip_tol: 0.0,
         }
     }
 }
@@ -678,6 +704,8 @@ pub struct SlidingInterface {
     pub params: SlidingElasticParams,
     pub primary: ContactSurface,
     pub secondary: ContactSurface,
+    /// friction: node positions at the start of the time step (FEBio's m_rp)
+    pub xp: Vec<[f64; 3]>,
 }
 
 /// The 4.7 name of [`SlidingInterface`].
@@ -754,7 +782,8 @@ impl SlidingInterface {
                     "knmult" if s2 => p.knmult = num(k)?,
                     // segment updates every iteration (0) is FEBio's default
                     "seg_up" if num(k)? == 0.0 => {}
-                    "fric_coeff" if !s2 && num(k)? == 0.0 => {}
+                    "fric_coeff" if !s2 => p.mu = num(k)?,
+                    "slip_tol" if !s2 => p.slip_tol = num(k)?,
                     // biphasic-surface parameters of sliding2 (no effect on elastic surfaces)
                     "ptol" | "pressure_penalty" | "dual_proj" if s2 => {}
                     "knmult"
@@ -774,12 +803,18 @@ impl SlidingInterface {
                     }
                 }
             }
+            if p.mu != 0.0 && p.tension {
+                return Err(format!(
+                    "{ty} {name}: the tension option cannot be used with friction"
+                ));
+            }
             out.push(SlidingInterface {
                 name,
                 kind,
                 params: p,
                 primary: surf(pn)?,
                 secondary: surf(sn)?,
+                xp: Vec::new(),
             });
         }
         Ok(out)
@@ -790,6 +825,27 @@ impl SlidingInterface {
             (&self.primary, &self.secondary)
         } else {
             (&self.secondary, &self.primary)
+        }
+    }
+
+    /// sliding-elastic with Coulomb friction (FEBio then sets knmult = 1)
+    pub fn friction(&self) -> bool {
+        self.kind == SlidingKind::Elastic && self.params.mu != 0.0
+    }
+
+    /// FEBio's PrepStep (InitSlidingSurface): the current projections become the stick
+    /// anchors of the step, and x (the positions at the start of the step) the previous
+    /// positions of the slip increments
+    pub fn prep_step(&mut self, x: &[[f64; 3]]) {
+        if !self.friction() {
+            return;
+        }
+        self.xp = x.to_vec();
+        for s in [&mut self.primary, &mut self.secondary] {
+            for d in s.pts.iter_mut().flatten() {
+                d.rsp = d.rs;
+                d.pmep = d.pme;
+            }
         }
     }
 
@@ -832,6 +888,7 @@ impl SlidingInterface {
     }
 
     fn update_pressures(&mut self) {
+        let fric = self.friction();
         let p = &self.params;
         let br = |v: f64| if p.tension { v } else { v.max(0.0) };
         for pass in 0..self.passes() {
@@ -840,6 +897,10 @@ impl SlidingInterface {
             for (f, pts) in ss.pts.iter().enumerate() {
                 for (g, sd) in pts.iter().enumerate() {
                     let eps = p.penalty * sd.epsn;
+                    if fric {
+                        new[f][g] = friction_pressure(p, sd, ms, eps);
+                        continue;
+                    }
                     let ln = br(sd.lmd + eps * sd.gap);
                     let mut tr = [-sd.nu[0] * ln, -sd.nu[1] * ln, -sd.nu[2] * ln];
                     let mut ln_tot = ln;
@@ -928,6 +989,8 @@ impl SlidingInterface {
     pub fn add_forces(&mut self, x: &[[f64; 3]], f: &mut [[f64; 3]]) {
         let p = self.params.clone();
         let kind = self.kind;
+        let fric = self.friction();
+        let xp = &self.xp;
         for pass in 0..self.passes() {
             let (ss, ms) = if pass == 0 {
                 (&mut self.primary, &self.secondary)
@@ -939,13 +1002,17 @@ impl SlidingInterface {
                     let (_, xr, xs) = ss.point(fi, g, x);
                     let da = norm(&cross(&xr, &xs)) * ss.traits.weights[g];
                     let mut d = ss.pts[fi][g];
-                    let pn = Self::pressure(&p, kind, &mut d);
+                    let (t, pn) = if fric {
+                        contact_traction(ss, fi, g, ms, &mut d, x, xp, &p)
+                    } else {
+                        let pn = Self::pressure(&p, kind, &mut d);
+                        ([-pn * d.nu[0], -pn * d.nu[1], -pn * d.nu[2]], pn)
+                    };
                     ss.pts[fi][g] = d;
                     let Some(pme) = d.pme else { continue };
                     if pn == 0.0 {
                         continue;
                     }
-                    let t = [-pn * d.nu[0], -pn * d.nu[1], -pn * d.nu[2]];
                     let (h, _, _) = facet_shape(&ms.kind, d.rs[0], d.rs[1]);
                     for (a, &n) in ss.facets[fi].iter().enumerate() {
                         for i in 0..3 {
@@ -990,6 +1057,8 @@ impl SlidingInterface {
             SlidingKind::Sliding2 => (p.knmult, p.symmetric_stiffness),
         };
         let mut out = Vec::new();
+        let fric = self.friction();
+        let xp = &self.xp;
         for pass in 0..self.passes() {
             let (ss, ms) = if pass == 0 {
                 (&mut self.primary, &self.secondary)
@@ -999,6 +1068,14 @@ impl SlidingInterface {
             for fi in 0..ss.facets.len() {
                 for g in 0..ss.traits.weights.len() {
                     let mut d = ss.pts[fi][g];
+                    if fric {
+                        let (t, pn) = contact_traction(ss, fi, g, ms, &mut d, x, xp, &p);
+                        ss.pts[fi][g] = d;
+                        if let (Some(pme), true) = (d.pme, pn != 0.0) {
+                            out.push(friction_stiffness(ss, fi, g, ms, pme, &d, t, pn, x, xp, &p));
+                        }
+                        continue;
+                    }
                     let pn = Self::pressure(&p, kind, &mut d);
                     ss.pts[fi][g] = d;
                     let Some(pme) = d.pme else { continue };
@@ -1037,17 +1114,41 @@ impl SlidingInterface {
         let mut norm0 = 0.0;
         for s in [&self.primary, &self.secondary] {
             for d in s.pts.iter().flatten() {
-                norm0 += d.lmd * d.lmd;
+                norm0 += if d.stick {
+                    dot(&d.lmt, &d.lmt)
+                } else {
+                    d.lmd * d.lmd
+                };
             }
         }
         let (mut norm1, mut maxgap) = (0.0f64, 0.0f64);
         for s in [&mut self.primary, &mut self.secondary] {
             for d in s.pts.iter_mut().flatten() {
-                let ln = d.lmd + p.penalty * d.epsn * d.gap;
+                let eps = p.penalty * d.epsn;
+                if d.stick {
+                    // stick: the traction multiplier takes the vector gap
+                    for i in 0..3 {
+                        d.lmt[i] += d.dg[i] * eps;
+                    }
+                    d.lmd = dot(&[-d.lmt[0], -d.lmt[1], -d.lmt[2]], &d.nu);
+                    if !p.tension && d.lmd <= 0.0 {
+                        d.release();
+                    } else {
+                        norm1 += dot(&d.lmt, &d.lmt);
+                        maxgap = maxgap.max(norm(&d.dg));
+                    }
+                    continue;
+                }
+                let ln = d.lmd + eps * d.gap;
                 d.lmd = if p.tension { ln } else { ln.max(0.0) };
                 if !p.tension && d.lmd <= 0.0 {
                     d.release();
                 } else {
+                    if p.mu != 0.0 {
+                        for i in 0..3 {
+                            d.lmt[i] = -(d.nu[i] + d.s1[i] * p.mu) * d.lmd;
+                        }
+                    }
                     norm1 += d.lmd * d.lmd;
                     maxgap = maxgap.max(d.gap.abs());
                 }
@@ -1071,6 +1172,9 @@ impl SlidingInterface {
         if naug >= p.maxaug {
             conv = true;
         }
+        // FEBio then sets m_bfreeze, which keeps the stick/slip status through the next
+        // traction evaluation; but its Update(), which runs right after the augmentation,
+        // resets it (the iteration count since the augmentation is 0), so it never acts
         project(&mut self.primary, &self.secondary, x, &p, self.kind);
         if p.two_pass {
             project(&mut self.secondary, &self.primary, x, &p, self.kind);
@@ -1226,6 +1330,450 @@ fn contra(g0: &[f64; 3], g1: &[f64; 3]) -> ([f64; 3], [f64; 3]) {
         c1[i] = g0[i] * mi[1][0] + g1[i] * mi[1][1];
     }
     (c0, c1)
+}
+
+// ---- Coulomb friction for sliding-elastic (FESlidingElasticInterface, fric_coeff) ----
+// 3x3 helpers in FEBio's mat3d/vec3d evaluation order
+
+fn outer(a: &[f64; 3], b: &[f64; 3]) -> Mat3 {
+    let mut m = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            m[i][j] = a[i] * b[j];
+        }
+    }
+    m
+}
+
+fn mm(a: &Mat3, b: &Mat3) -> Mat3 {
+    let mut m = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            m[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+        }
+    }
+    m
+}
+
+fn mv(a: &Mat3, v: &[f64; 3]) -> [f64; 3] {
+    [
+        a[0][0] * v[0] + a[0][1] * v[1] + a[0][2] * v[2],
+        a[1][0] * v[0] + a[1][1] * v[1] + a[1][2] * v[2],
+        a[2][0] * v[0] + a[2][1] * v[1] + a[2][2] * v[2],
+    ]
+}
+
+/// a + s b (s = -1: a - b)
+fn madd(a: &Mat3, b: &Mat3, s: f64) -> Mat3 {
+    let mut m = *a;
+    for i in 0..3 {
+        for j in 0..3 {
+            m[i][j] = if s == -1.0 {
+                a[i][j] - b[i][j]
+            } else {
+                a[i][j] + b[i][j] * s
+            };
+        }
+    }
+    m
+}
+
+fn mscale(a: &Mat3, s: f64) -> Mat3 {
+    let mut m = *a;
+    for r in m.iter_mut() {
+        for v in r.iter_mut() {
+            *v *= s;
+        }
+    }
+    m
+}
+
+fn diag(s: f64) -> Mat3 {
+    [[s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, s]]
+}
+
+fn vadd(a: &[f64; 3], b: &[f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn vscale(a: &[f64; 3], s: f64) -> [f64; 3] {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+
+/// FESlidingElasticInterface::SlipTangent: slip direction s1 (regularized by slip_tol),
+/// its norm dh and the slip increment r, from the increments over the time step
+#[allow(clippy::too_many_arguments)]
+fn slip_tangent(
+    ss: &ContactSurface,
+    f: usize,
+    g: usize,
+    ms: &ContactSurface,
+    d: &ContactPoint,
+    x: &[[f64; 3]],
+    xp: &[[f64; 3]],
+    p: &SlidingElasticParams,
+) -> ([f64; 3], f64, [f64; 3]) {
+    let Some(pme) = d.pme else {
+        return ([0.0; 3], 0.0, [0.0; 3]);
+    };
+    let nu = d.nu;
+    let x2p = ms.at(pme, d.rs, xp).0;
+    let (x1p, gp0, gp1) = ss.point(f, g, xp);
+    let x2 = ms.at(pme, d.rs, x).0;
+    let (x1, g0, g1) = ss.point(f, g, x);
+    let dx2 = sub(&x2, &x2p);
+    let dx1 = sub(&x1, &x1p);
+    let (dg0, dg1) = (sub(&g0, &gp0), sub(&g1, &gp1));
+    let m = vadd(&cross(&dg0, &g1), &cross(&g0, &dg1));
+    let detj = norm(&cross(&g0, &g1));
+    let nhat = madd(&diag(1.0), &outer(&nu, &nu), -1.0);
+    let c = vscale(&mv(&nhat, &m), 1.0 / detj);
+    // knmult = 1 with friction
+    let w = sub(&vadd(&vscale(&vscale(&c, -d.gap), 1.0), &dx1), &dx2);
+    let nw = mv(&nhat, &w);
+    let n = norm(&nw);
+    let h0 = p.slip_tol * detj.sqrt();
+    let dhr = (n * n + h0 * h0).sqrt();
+    if dhr > 0.0 {
+        ([nw[0] / dhr, nw[1] / dhr, nw[2] / dhr], dhr, w)
+    } else {
+        ([0.0; 3], 0.0, [0.0; 3])
+    }
+}
+
+/// FESlidingElasticInterface::ContactTraction with friction: (traction t, pressure pn).
+/// Decides stick or slip from the trial traction at the step's anchor point, releases
+/// points out of contact, and on stick re-attaches the point to its anchor.
+#[allow(clippy::too_many_arguments)]
+fn contact_traction(
+    ss: &ContactSurface,
+    f: usize,
+    g: usize,
+    ms: &ContactSurface,
+    d: &mut ContactPoint,
+    x: &[[f64; 3]],
+    xp: &[[f64; 3]],
+    p: &SlidingElasticParams,
+) -> ([f64; 3], f64) {
+    let none = ([0.0; 3], 0.0);
+    let eps = p.penalty * d.epsn;
+    let nu = d.nu;
+    if d.pme.is_none() {
+        if !p.tension {
+            d.release();
+        } else {
+            d.stick = false;
+        }
+        return none;
+    }
+    // trial (stick) traction at the anchor
+    let trial = |d: &ContactPoint, pmep: usize| {
+        let xo = ss.point(f, g, x).0;
+        let xt = ms.at(pmep, d.rsp, x).0;
+        let dg = sub(&sub(&xt, &xo), &vscale(&nu, p.offset));
+        let t = vadd(&d.lmt, &vscale(&dg, eps));
+        let tn = dot(&t, &nu);
+        let ts = norm(&sub(&t, &vscale(&nu, tn)));
+        (dg, t, tn, ts)
+    };
+    d.stick = false;
+    let stick = match d.pmep {
+        Some(pmep) => {
+            let (_, _, tn, ts) = trial(d, pmep);
+            tn < 0.0 && ts < p.mu * tn.abs()
+        }
+        None => false,
+    };
+    if stick {
+        let pmep = d.pmep.unwrap();
+        let (dg, t, tn, _) = trial(d, pmep);
+        if !p.tension && tn >= 0.0 {
+            d.release();
+            return none;
+        }
+        d.stick = true;
+        d.pme = Some(pmep);
+        d.rs = d.rsp;
+        d.dg = dg;
+        return (t, -tn);
+    }
+    let ln = d.lmd + eps * d.gap;
+    if !p.tension && ln <= 0.0 {
+        d.release();
+        return none;
+    }
+    if ln == 0.0 {
+        return ([0.0; 3], ln);
+    }
+    let (s1, _, _) = slip_tangent(ss, f, g, ms, d, x, xp, p);
+    d.s1 = s1;
+    let t = [
+        (nu[0] + s1[0] * p.mu) * (-ln),
+        (nu[1] + s1[1] * p.mu) * (-ln),
+        (nu[2] + s1[2] * p.mu) * (-ln),
+    ];
+    (t, ln)
+}
+
+/// FESlidingElasticInterface::UpdateContactPressures with friction for one point
+fn friction_pressure(
+    p: &SlidingElasticParams,
+    sd: &ContactPoint,
+    ms: &ContactSurface,
+    eps: f64,
+) -> ContactPoint {
+    let br = |v: f64| if p.tension { v } else { v.max(0.0) };
+    // (pressure, traction) of a point
+    let pt = |q: &ContactPoint, eps: f64| -> (f64, [f64; 3]) {
+        if q.stick {
+            let t = vadd(&q.lmt, &vscale(&q.dg, eps));
+            let ln = dot(&[-t[0], -t[1], -t[2]], &q.nu);
+            if !p.tension && ln <= 0.0 {
+                (0.0, [0.0; 3])
+            } else {
+                (ln, t)
+            }
+        } else {
+            let ln = br(q.lmd + eps * q.gap);
+            let t = [
+                -(q.nu[0] + q.s1[0] * p.mu) * ln,
+                -(q.nu[1] + q.s1[1] * p.mu) * ln,
+                -(q.nu[2] + q.s1[2] * p.mu) * ln,
+            ];
+            (ln, t)
+        }
+    };
+    let mut out = *sd;
+    let (mut ln, mut tr) = pt(sd, eps);
+    if let (true, Some(pme)) = (p.two_pass, sd.pme) {
+        let mpts = &ms.pts[pme];
+        let v: Vec<(f64, [f64; 3])> = mpts.iter().map(|md| pt(md, p.penalty * md.epsn)).collect();
+        let (h, _, _) = facet_shape(&ms.kind, sd.rs[0], sd.rs[1]);
+        let (mut lnm, mut trac) = (0.0, [0.0; 3]);
+        for (a, ha) in h.iter().enumerate() {
+            let mut pn = 0.0;
+            let mut tn = [0.0; 3];
+            for (j, (pj, tj)) in v.iter().enumerate() {
+                let w = ms.proj[a][j];
+                pn += w * pj;
+                for i in 0..3 {
+                    tn[i] += w * tj[i];
+                }
+            }
+            lnm += ha * pn;
+            for i in 0..3 {
+                trac[i] += ha * tn[i];
+            }
+        }
+        ln += br(lnm);
+        for i in 0..3 {
+            tr[i] -= trac[i];
+        }
+    }
+    out.ln = ln;
+    out.tr = tr;
+    out
+}
+
+/// FESlidingElasticInterface::StiffnessMatrix with friction for one point in contact
+/// (stick or slip branch, knmult = 1); t and pn from [`contact_traction`]
+#[allow(clippy::too_many_arguments)]
+fn friction_stiffness(
+    ss: &ContactSurface,
+    f: usize,
+    g: usize,
+    ms: &ContactSurface,
+    pme: usize,
+    d: &ContactPoint,
+    t: [f64; 3],
+    pn: f64,
+    x: &[[f64; 3]],
+    xp: &[[f64; 3]],
+    p: &SlidingElasticParams,
+) -> ContactMatrix {
+    let mu = p.mu;
+    let ns = ss.facets[f].len();
+    let nm = ms.facets[pme].len();
+    let nd = ns + nm;
+    let mut ke = vec![vec![0.0; 3 * nd]; 3 * nd];
+    let (_, gs0, gs1) = ss.point(f, g, x);
+    let detj = norm(&cross(&gs0, &gs1));
+    let w = ss.traits.weights[g];
+    let nu = d.nu;
+    let eps = p.penalty * d.epsn;
+    let hs = &ss.traits.h[g];
+    let (gsr, gss) = (&ss.traits.hr[g], &ss.traits.hs[g]);
+    let (_, hm, gmr, gms, gm0, gm1) = ms.at(pme, d.rs, x);
+    let nv: Vec<f64> = hs.iter().copied().chain(hm.iter().map(|v| -v)).collect();
+    let (sk0, sk1) = (skew(&gs0), skew(&gs1));
+    let ac_of = |k: usize| -> Mat3 {
+        let mut a = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                a[i][j] = (sk1[i][j] * gsr[k] - sk0[i][j] * gss[k]) * (1.0 / detj);
+            }
+        }
+        a
+    };
+    let nodes: Vec<usize> = ss.facets[f]
+        .iter()
+        .chain(ms.facets[pme].iter())
+        .copied()
+        .collect();
+    if d.stick {
+        let tmp = eps * detj * w;
+        for l in 0..nd {
+            for k in 0..nd {
+                for i in 0..3 {
+                    ke[3 * k + i][3 * l + i] -= -tmp * nv[k] * nv[l];
+                }
+            }
+        }
+        let tmp = detj * w;
+        for l in 0..ns {
+            let a_s = outer(&t, &mv(&ac_of(l), &nu));
+            for k in 0..nd {
+                for i in 0..3 {
+                    for j in 0..3 {
+                        ke[3 * k + i][3 * l + j] -= tmp * nv[k] * a_s[i][j];
+                    }
+                }
+            }
+        }
+        return (nodes, ke);
+    }
+    let tn = -pn;
+    let (s1, dh, dr) = slip_tangent(ss, f, g, ms, d, x, xp, p);
+    let hd = if dh != 0.0 { 1.0 / dh } else { 0.0 };
+    let a2 = [
+        [dot(&gs0, &gm0), dot(&gs0, &gm1)],
+        [dot(&gs1, &gm0), dot(&gs1, &gm1)],
+    ];
+    let di = 1.0 / (a2[0][0] * a2[1][1] - a2[0][1] * a2[1][0]);
+    let a = [
+        [a2[1][1] * di, -a2[0][1] * di],
+        [-a2[1][0] * di, a2[0][0] * di],
+    ];
+    let (_, gp0, gp1) = ss.point(f, g, xp);
+    let (dg0, dg1) = (sub(&gs0, &gp0), sub(&gs1, &gp1));
+    let gmc0 = vadd(&vscale(&gs0, a[0][0]), &vscale(&gs1, a[0][1]));
+    let gmc1 = vadd(&vscale(&gs0, a[1][0]), &vscale(&gs1, a[1][1]));
+    let gsc0 = vadd(&vscale(&gm0, a[0][0]), &vscale(&gm1, a[1][0]));
+    let gsc1 = vadd(&vscale(&gm0, a[0][1]), &vscale(&gm1, a[1][1]));
+    let id = diag(1.0);
+    let n1 = outer(&nu, &nu);
+    let nh1 = madd(&id, &n1, -1.0);
+    let nb1 = madd(
+        &madd(&id, &outer(&gs0, &gsc0), -1.0),
+        &outer(&gs1, &gsc1),
+        -1.0,
+    );
+    let nb1nu = mv(&nb1, &nu);
+    let nt1 = outer(&nu, &nb1nu);
+    let s1m = outer(&s1, &nu);
+    let sh1 = mscale(&madd(&id, &outer(&s1, &s1), -1.0), hd);
+    let sb1 = outer(&s1, &nb1nu);
+    let m = vadd(&cross(&dg0, &gs1), &cross(&gs0, &dg1));
+    let shnh = mm(&sh1, &nh1);
+    let c = vscale(&mv(&shnh, &m), 1.0 / detj);
+    let mg = mscale(&madd(&diag(dot(&nu, &m)), &outer(&nu, &m), 1.0), 1.0 / detj);
+    let b = madd(&outer(&c, &nb1nu), &shnh, -1.0);
+    let r = madd(&diag(dot(&nu, &dr)), &outer(&nu, &dr), 1.0);
+    let gap = d.gap;
+    let l1 = mm(
+        &mm(
+            &sh1,
+            &madd(&mscale(&madd(&mm(&nh1, &mg), &id, -1.0), -gap), &r, 1.0),
+        ),
+        &nh1,
+    );
+    let (dsk0, dsk1) = (skew(&dg0), skew(&dg1));
+    let mut a_s = Vec::with_capacity(ns);
+    let mut pc = Vec::with_capacity(ns);
+    let mut jc = Vec::with_capacity(ns);
+    for k in 0..ns {
+        let mc = vadd(&vscale(&gsc0, gsr[k]), &vscale(&gsc1, gss[k]));
+        let mcm = outer(&nu, &mc);
+        let ac = ac_of(k);
+        let mut ab = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                ab[i][j] = (dsk1[i][j] * gsr[k] - dsk0[i][j] * gss[k]) * (1.0 / detj);
+            }
+        }
+        let n1mc = mv(&n1, &mc);
+        let acnu = mv(&ac, &nu);
+        pc.push(madd(
+            &outer(&s1, &sub(&n1mc, &acnu)),
+            &mscale(&outer(&c, &vadd(&n1mc, &acnu)), -gap),
+            1.0,
+        ));
+        a_s.push(madd(&ac, &mm(&mcm, &n1), 1.0));
+        jc.push(madd(&mm(&l1, &ac), &mscale(&mm(&shnh, &ab), -gap), -1.0));
+    }
+    let nneg = [-nu[0], -nu[1], -nu[2]];
+    let pb: Vec<Mat3> = (0..nm)
+        .map(|k| {
+            let mb = vadd(&vscale(&gmc0, gmr[k]), &vscale(&gmc1, gms[k]));
+            madd(&outer(&nneg, &mb), &mscale(&outer(&s1, &mb), mu), -1.0)
+        })
+        .collect();
+    let gbc = |bi: usize, ci: usize| -> f64 {
+        (a[0][0] * gmr[bi] * gsr[ci]
+            + a[0][1] * gmr[bi] * gss[ci]
+            + a[1][0] * gms[bi] * gsr[ci]
+            + a[1][1] * gms[bi] * gss[ci])
+            * (-gap)
+    };
+    let tm = madd(&n1, &mscale(&s1m, mu), 1.0);
+    let ttb = madd(&nt1, &mscale(&sb1, mu), 1.0);
+    let tmp = detj * w;
+    let mut kab = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            kab[i][j] = eps * ttb[i][j] + mu * tn * b[i][j];
+        }
+    }
+    for l in 0..nd {
+        for k in 0..nd {
+            for i in 0..3 {
+                for j in 0..3 {
+                    ke[3 * k + i][3 * l + j] -= -tmp * nv[k] * nv[l] * kab[i][j];
+                }
+            }
+        }
+    }
+    let tmp = tn * detj * w;
+    for l in 0..ns {
+        for k in 0..nd {
+            for i in 0..3 {
+                for j in 0..3 {
+                    ke[3 * k + i][3 * l + j] -=
+                        -tmp * nv[k] * (a_s[l][i][j] + mu * (pc[l][i][j] - jc[l][i][j]));
+                }
+            }
+        }
+    }
+    for k in 0..nm {
+        for l in 0..nd {
+            for i in 0..3 {
+                for j in 0..3 {
+                    ke[3 * (k + ns) + i][3 * l + j] -= tmp * nv[l] * pb[k][i][j];
+                }
+            }
+        }
+    }
+    for k in 0..nm {
+        for l in 0..ns {
+            let gt = mscale(&tm, gbc(k, l) * tmp);
+            for i in 0..3 {
+                for j in 0..3 {
+                    ke[3 * (k + ns) + i][3 * l + j] -= gt[i][j];
+                }
+            }
+        }
+    }
+    (nodes, ke)
 }
 
 /// FEBio's frictionless stiffness of one integration point: eps (nu x nu) N N, plus the
