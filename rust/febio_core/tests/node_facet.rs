@@ -221,6 +221,148 @@ fn reads_interfaces_and_auto_penalty() {
         .data
         .iter()
         .all(|d| d.pme == Some(0) && close(d.gap, -0.5, 1e-12)));
-    let bad = MODEL.replace("<fric_coeff>0</fric_coeff>", "<fric_coeff>0.3</fric_coeff>");
+    // friction: fric_coeff and fric_penalty; only ktmult = 0 (FEBio's default)
+    let fric = MODEL.replace(
+        "<fric_coeff>0</fric_coeff><fric_penalty>0</fric_penalty>",
+        "<fric_coeff>0.3</fric_coeff><fric_penalty>2</fric_penalty>",
+    );
+    let c = NodeOnFacet::from_model(&read_str(&fric).unwrap()).unwrap();
+    assert!(c[0].params.friction() && c[0].params.mu == 0.3 && c[0].params.epsf == 2.0);
+    let bad = fric.replace("<seg_up>0</seg_up>", "<seg_up>0</seg_up><ktmult>1</ktmult>");
     assert!(NodeOnFacet::from_model(&read_str(&bad).unwrap()).is_err());
+}
+
+/// triangle pair for the friction checks: primary facet 0-2 penetrating the secondary
+/// facet 3-5 by 0.03
+fn tri_pair(mu: f64, epsf: f64) -> (NodeOnFacet, Vec<[f64; 3]>) {
+    let x: Vec<[f64; 3]> = vec![
+        [0.0, 0.0, -0.03],
+        [0.0, 1.0, -0.03],
+        [1.0, 0.1, -0.03],
+        [-0.3, -0.2, 0.0],
+        [1.6, -0.3, 0.0],
+        [-0.25, 1.6, 0.0],
+    ]
+    .into_iter()
+    .map(rot)
+    .collect();
+    let p = NodeSurface::new("p", &[(ElemType::Tri3, vec![0, 1, 2])]).unwrap();
+    let s = NodeSurface::new("s", &[(ElemType::Tri3, vec![3, 4, 5])]).unwrap();
+    let params = NodeFacetParams {
+        penalty: 2.0,
+        mu,
+        epsf,
+        ..Default::default()
+    };
+    let mut c = NodeOnFacet::new("t", params, p, s);
+    c.set_reference(&x);
+    (c, x)
+}
+
+#[test]
+fn friction_stick_stiffness_matches_finite_differences() {
+    // the nodes come into contact at x (rs_p = rs); in stick the tangential force is the
+    // friction penalty times the slip, and its stiffness FEBio's stick term
+    let (mut c, x) = tri_pair(10.0, 3.0);
+    c.update(&x);
+    let nn = x.len();
+    let mut k = vec![vec![0.0; 3 * nn]; 3 * nn];
+    for (nodes, ke) in c.stiffness(&x, &x) {
+        for (a, &na) in nodes.iter().enumerate() {
+            for (b, &nb) in nodes.iter().enumerate() {
+                for i in 0..3 {
+                    for j in 0..3 {
+                        k[3 * na + i][3 * nb + j] += ke[3 * a + i][3 * b + j];
+                    }
+                }
+            }
+        }
+    }
+    let forces = |xc: &[[f64; 3]]| {
+        let mut d = c.clone();
+        d.update(xc);
+        let mut f = vec![[0.0; 3]; nn];
+        d.add_forces(&x, xc, &mut f);
+        f
+    };
+    // the friction stiffness is a large part of K
+    let (mut kf, mut c0) = (k.clone(), c.clone());
+    c0.params.mu = 0.0;
+    for (nodes, ke) in c0.stiffness(&x, &x) {
+        for (a, &na) in nodes.iter().enumerate() {
+            for (b, &nb) in nodes.iter().enumerate() {
+                for i in 0..3 {
+                    for j in 0..3 {
+                        kf[3 * na + i][3 * nb + j] -= ke[3 * a + i][3 * b + j];
+                    }
+                }
+            }
+        }
+    }
+    let kmax = k.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
+    let kfmax = kf.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
+    assert!(kfmax > 0.5 * kmax, "{kfmax} {kmax}");
+    let h = 1e-6;
+    let mut worst = 0.0f64;
+    for b in 0..nn {
+        for j in 0..3 {
+            let (mut xp, mut xm) = (x.to_vec(), x.to_vec());
+            xp[b][j] += h;
+            xm[b][j] -= h;
+            let (fp, fm) = (forces(&xp), forces(&xm));
+            for a in 0..nn {
+                for i in 0..3 {
+                    let fd = -(fp[a][i] - fm[a][i]) / (2.0 * h);
+                    worst = worst.max((k[3 * a + i][3 * b + j] - fd).abs());
+                }
+            }
+        }
+    }
+    assert!(worst < 1e-6 * kmax, "worst {worst}, max {kmax}");
+}
+
+#[test]
+fn friction_slip_force_is_mu_times_normal_force() {
+    // slide the primary facet tangentially, far beyond the stick limit: every node slips
+    // and the tangential force is mu times the normal force, opposing the slip
+    let mu = 0.3;
+    let (mut c, x) = tri_pair(mu, 100.0);
+    c.update(&x);
+    let t = rot([0.2, 0.1, 0.0]);
+    let mut xs = x.clone();
+    for a in 0..3 {
+        for i in 0..3 {
+            xs[a][i] += t[i];
+        }
+    }
+    c.update(&xs);
+    let mut f = vec![[0.0; 3]; 6];
+    c.add_forces(&x, &xs, &mut f);
+    let n = rot([0.0, 0.0, 1.0]);
+    let fp: Vec<f64> = (0..3).map(|i| (0..3).map(|a| f[a][i]).sum()).collect();
+    let fs: Vec<f64> = (0..3).map(|i| (3..6).map(|a| f[a][i]).sum()).collect();
+    let fn_ = fp[0] * n[0] + fp[1] * n[1] + fp[2] * n[2];
+    let ft: Vec<f64> = (0..3).map(|i| fp[i] - fn_ * n[i]).collect();
+    let ftn = (ft[0] * ft[0] + ft[1] * ft[1] + ft[2] * ft[2]).sqrt();
+    let tn = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+    assert!(fn_ > 0.0);
+    assert!(close(ftn, mu * fn_, 1e-10), "{ftn} vs {}", mu * fn_);
+    // opposing the slip of the primary surface
+    let cosang = (ft[0] * t[0] + ft[1] * t[1] + ft[2] * t[2]) / (ftn * tn);
+    assert!(close(cosang, -1.0, 1e-10), "{cosang}");
+    // action = reaction
+    for i in 0..3 {
+        assert!(close(fp[i], -fs[i], 1e-12));
+    }
+    // with mu = 0 there is no tangential force
+    let (mut c, _) = tri_pair(0.0, 100.0);
+    c.update(&x);
+    c.update(&xs);
+    let mut f = vec![[0.0; 3]; 6];
+    c.add_forces(&x, &xs, &mut f);
+    let fp: Vec<f64> = (0..3).map(|i| (0..3).map(|a| f[a][i]).sum()).collect();
+    let fpn = fp[0] * n[0] + fp[1] * n[1] + fp[2] * n[2];
+    for i in 0..3 {
+        assert!((fp[i] - fpn * n[i]).abs() < 1e-14);
+    }
 }
