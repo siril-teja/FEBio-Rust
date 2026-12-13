@@ -1487,7 +1487,7 @@ impl<'a> StaticSolver<'a> {
             let qdu = cayley(v_i).mul(&cayley(v_ui)).unit();
             let body = &mut self.rigid.bodies[b];
             body.rt = [rp[0] + du[0], rp[1] + du[1], rp[2] + du[2]];
-            body.q = qdu.mul(&qp).unit();
+            body.set_rotation(qdu.mul(&qp).unit());
         }
     }
 

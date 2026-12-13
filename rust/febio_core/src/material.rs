@@ -766,16 +766,30 @@ fn from_tree(t: &Node) -> Result<Box<dyn ElasticMaterial>, String> {
             .ok_or_else(|| format!("material '{kind}': missing parameter {n}"))
     };
     let opt = |n: &str, d: f64| t.child(n).and_then(|c| c.value()).unwrap_or(d);
+    // FEBio's parameter ranges (4.13 develop): E > 0, -1 < v < 0.5 (open at both ends)
+    let ev = |n: &str| -> Result<(f64, f64), String> {
+        let (e, v) = (p("E")?, p("v")?);
+        if e <= 0.0 {
+            return Err(format!("material '{n}': E = {e} must be > 0"));
+        }
+        if v <= -1.0 || v >= 0.5 {
+            return Err(format!("material '{n}': v = {v} must be in (-1, 0.5)"));
+        }
+        Ok((e, v))
+    };
     match kind {
-        "neo-Hookean" => Ok(Box::new(NeoHookean {
-            e: p("E")?,
-            v: p("v")?,
-        })),
-        "Holmes-Mow" => Ok(Box::new(HolmesMow {
-            e: p("E")?,
-            v: p("v")?,
-            beta: p("beta")?,
-        })),
+        "neo-Hookean" => {
+            let (e, v) = ev(kind)?;
+            Ok(Box::new(NeoHookean { e, v }))
+        }
+        "Holmes-Mow" => {
+            let (e, v) = ev(kind)?;
+            let beta = p("beta")?;
+            if beta < 0.0 {
+                return Err(format!("material 'Holmes-Mow': beta = {beta} must be >= 0"));
+            }
+            Ok(Box::new(HolmesMow { e, v, beta }))
+        }
         "orthotropic elastic" => {
             if t.child("mat_axis").is_some() {
                 return Err("orthotropic elastic: mat_axis is not supported yet".into());

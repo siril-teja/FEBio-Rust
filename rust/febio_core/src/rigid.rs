@@ -26,6 +26,27 @@ pub struct Quat {
 }
 
 impl Quat {
+    /// FEBio's quatd::GetEuler: roll X, pitch Y, yaw Z (radians); at gimbal lock
+    /// (pitch +-90 degrees) Z = 0 and the whole rotation is in X
+    pub fn euler(&self) -> [f64; 3] {
+        let (x, y, z, w) = (self.x, self.y, self.z, self.w);
+        let pi = std::f64::consts::PI;
+        let ex = (2.0 * (w * x + y * z)).atan2(1.0 - 2.0 * (x * x + y * y));
+        let t2 = (2.0 * (w * y - z * x)).clamp(-1.0, 1.0);
+        let ey = t2.asin();
+        if t2.abs() > 1.0 - 1e-14 {
+            let mut gx = 2.0 * x.atan2(w);
+            if gx > pi {
+                gx -= 2.0 * pi;
+            } else if gx <= -pi {
+                gx += 2.0 * pi;
+            }
+            return [gx, ey, 0.0];
+        }
+        let ez = (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z));
+        [ex, ey, ez]
+    }
+
     pub const IDENTITY: Quat = Quat {
         x: 0.0,
         y: 0.0,
@@ -108,6 +129,9 @@ pub struct RigidBody {
     /// current center of mass and rotation
     pub rt: [f64; 3],
     pub q: Quat,
+    /// x-y-z Euler angles (radians) of `q`, unwrapped over time: continuous past +-180
+    /// degrees and through gimbal lock (FEBio's `FERigidBody::SetRotation`, 4.13 develop)
+    pub euler: [f64; 3],
     /// fixed degrees of freedom: x, y, z, Rx, Ry, Rz
     pub fixed: [bool; 6],
     /// applied loads: (dof 0..6, value, load curve)
@@ -127,7 +151,30 @@ impl RigidBody {
     pub fn update(&mut self, rp: [f64; 3], qp: Quat, du: [f64; 6]) {
         self.rt = [rp[0] + du[0], rp[1] + du[1], rp[2] + du[2]];
         let dq = Quat::from_rotation_vector([du[3], du[4], du[5]]);
-        self.q = dq.mul(&qp).unit();
+        self.set_rotation(dq.mul(&qp).unit());
+    }
+
+    /// set the current rotation and unwrap the Euler angles against their previous values
+    pub fn set_rotation(&mut self, q: Quat) {
+        self.q = q;
+        let pi = std::f64::consts::PI;
+        let unwrap = |a: f64, r: f64| a + 2.0 * pi * ((r - a) / (2.0 * pi) + 0.5).floor();
+        let [mut x, y, mut z] = q.euler();
+        let e0 = self.euler;
+        // gimbal lock: euler() puts the whole rotation in X; keep the previous yaw
+        if y.sin().abs() > 1.0 - 1e-14 {
+            z = e0[2];
+            x += if y > 0.0 { z } else { -z };
+        }
+        // (X, Y, Z) and (X + pi, pi - Y, Z + pi) are the same orientation: keep the closer
+        let e1 = [unwrap(x, e0[0]), unwrap(y, e0[1]), unwrap(z, e0[2])];
+        let e2 = [
+            unwrap(x + pi, e0[0]),
+            unwrap(pi - y, e0[1]),
+            unwrap(z + pi, e0[2]),
+        ];
+        let d = |e: &[f64; 3]| (0..3).map(|i| (e[i] - e0[i]).powi(2)).sum::<f64>();
+        self.euler = if d(&e1) <= d(&e2) { e1 } else { e2 };
     }
 
     /// generalized load (Fx, Fy, Fz, Mx, My, Mz) applied at time t
@@ -208,6 +255,7 @@ impl RigidSystem {
                     r0: [0.0; 3],
                     rt: [0.0; 3],
                     q: Quat::IDENTITY,
+                    euler: [0.0; 3],
                     fixed: [false; 6],
                     loads: Vec::new(),
                 });

@@ -12,6 +12,12 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.7.3] - 2026-12-13
+
+### Fixed
+- Rigid-body Euler angles follow upstream FEBio (develop, 2026-12-01): they are unwrapped over time (continuous past ±180° and through gimbal lock at ±90° pitch), and the plot variable `Euler angle` now uses the same roll-pitch-yaw convention as the log (`thx`, `thy`, `thz`) and the plot object data. Rotations below 90° give the same values as before; ROM, IDP and facet-force QoIs are unchanged (Finley 49F L4–L5 bit-identical).
+- Material parameter ranges as in upstream FEBio: `neo-Hookean` and `Holmes-Mow` require E > 0 and −1 < v < 0.5 (v = 0.5 was accepted), `Holmes-Mow` requires beta ≥ 0.
+
 ## [3.7.2] - 2026-12-13
 
 ### Changed
