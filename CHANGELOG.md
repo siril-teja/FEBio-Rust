@@ -12,6 +12,17 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.13.0] - 2026-12-14
+
+### Added
+- **`<Constraints>`** (ROADMAP 4.6c), the first two of FEBio's nonlinear constraints:
+  - `rigid_wall` (FERigidWallInterface): penalty or augmented-Lagrangian contact of a surface's nodes with a fixed plane, with a load-curve driven `offset` and `penalty`. FEBio's per-node weights (the facet integration point of the node's index) and its unnormalized plane projection are kept.
+  - `linear constraint` (FELinearConstraintSet): sets of linear equations on nodal displacements, by penalty or augmented Lagrangian. Lagrange multipliers (`laugon` = 2) and constraints on rigid nodes are refused.
+  - Constraint forces, stiffness and augmentations follow the contact interfaces, as in FEBio. Any constraint turns augmentations on (FESolidSolver2). A step retry restores the rigid walls but not the linear-constraint multipliers, as FEBio's shallow restart snapshot does.
+  - Other constraint types are refused by name.
+- Verification: a block pressed by a follower pressure onto a penalty rigid wall. It stays homogeneous, with the closed-form stretches and the penetration p l²/ε, exact to 1e-9. With the augmented Lagrangian the penetration falls below 1e-4 of the penalty value.
+- Test suite: co08, co10, mi01, mi19 and tu03 now run and match FEBio's gold standards exactly in steps, iterations, residual evaluations and reformations, with data within 4e-9 (co08's gold value is 1.7e-8). They are added to the CI `--check` list. 45 of 552 models run; 38 of the 42 with a gold standard are identical.
+
 ## [3.12.0] - 2026-12-14
 
 ### Added

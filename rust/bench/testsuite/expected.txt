@@ -4,6 +4,8 @@
 co02
 co04
 co07
+co08
+co10
 co11
 co12
 co15
@@ -22,10 +24,12 @@ di01
 di02
 ma03
 ma11
+mi01
 mi03
 mi06
 mi09
 mi16
+mi19
 mi24
 mi25
 mi26
@@ -34,3 +38,4 @@ mi30
 ri03
 ri07
 tu01
+tu03

@@ -9,6 +9,7 @@
 //! | `lame_cylinder_converges`     | Lamé thick cylinder, second-order mesh convergence|
 //! | `hertz_line_contact`          | Hertz cylinder on a flat: half-width, peak pressure|
 //! | `sliding_block_coulomb`       | Coulomb block on a rigid base: Ft = mu Fn          |
+//! | `rigid_wall_compression`      | block pressed on a rigid wall: affine, gap p A/(e A0)|
 use febio_core::read_str;
 use febio_core::solver::StaticSolver;
 
@@ -938,4 +939,107 @@ fn prescribed_rigid_motion_is_exact() {
         .err()
         .unwrap();
     assert!(e.contains("cannot mix prescribed and free"), "{e}");
+}
+
+// ------------------------------------------------------------ rigid wall (Constraints)
+
+/// A unit cube on rollers (x = 0, y = 0) pressed by a follower pressure p onto a penalty
+/// rigid wall z = 0 under its bottom face. The state stays homogeneous: FEBio's wall
+/// weights each node by its reference facet area share, the same split a uniform traction
+/// has, so every bottom node penetrates by the same δ. Uniaxial compression gives the
+/// stretches (λz, l) of `neo_hookean_follower_tension` with -p, and equilibrium of the
+/// wall force ε δ A0 with the pressure resultant p l² A0 gives δ = p l² / ε. With the
+/// augmented Lagrangian the multipliers carry the load and the penetration is small.
+fn rigid_wall_block(laugon: &str, eps: f64) -> (Vec<V3>, Vec<V3>, f64, f64) {
+    let (e, v, p) = (1.0f64, 0.3f64, 0.2f64);
+    let mut b = Feb::default();
+    let (_, el) = b.hex_block([2, 2, 2], |i, j, k| {
+        [i as f64 / 2.0, j as f64 / 2.0, k as f64 / 2.0]
+    });
+    let face = |b: &Feb, z: f64, lo: bool| -> Vec<Vec<usize>> {
+        el.iter()
+            .filter_map(|h| {
+                let q = if lo {
+                    vec![h[0], h[3], h[2], h[1]]
+                } else {
+                    vec![h[4], h[5], h[6], h[7]]
+                };
+                q.iter().all(|&a| b.nodes[a][2] == z).then_some(q)
+            })
+            .collect()
+    };
+    let top = face(&b, 1.0, false);
+    let bottom = face(&b, 0.0, true);
+    b.surface("top", top, |_| [0.0, 0.0, 1.0]);
+    b.surface("bottom", bottom, |_| [0.0, 0.0, -1.0]);
+    b.blocks.push(("hex8", "b".into(), "m".into(), el.clone()));
+    b.nodeset("x0", |x| x[0] == 0.0);
+    b.nodeset("y0", |x| x[1] == 0.0);
+    b.fix("x0", [true, false, false]);
+    b.fix("y0", [false, true, false]);
+    b.materials = neo_hookean("m", e, v);
+    b.control = control(4, "");
+    b.curves = RAMP.into();
+    b.loads = format!(
+        "<surface_load type=\"pressure\" surface=\"top\"><pressure lc=\"1\">{p}</pressure>\
+         <linear>0</linear><symmetric_stiffness>0</symmetric_stiffness></surface_load>"
+    );
+    b.extra = format!(
+        "<Constraints><constraint name=\"wall\" surface=\"bottom\" type=\"rigid_wall\">\
+         <laugon>{laugon}</laugon><tolerance>1e-6</tolerance><penalty>{eps}</penalty>\
+         <offset>0</offset><plane>0,0,1,0</plane></constraint></Constraints>\n"
+    );
+    let (_, u) = b.solve(1);
+    // closed-form stretches under uniaxial Cauchy compression -p
+    let (mu, la) = (e / (2.0 * (1.0 + v)), e * v / ((1.0 + v) * (1.0 - 2.0 * v)));
+    let q = -p;
+    let (mut lz, mut l) = (0.85f64, 1.03f64);
+    for _ in 0..50 {
+        let j = lz * l * l;
+        let f1 = mu * (lz * lz - 1.0) + la * j.ln() - q * j;
+        let f2 = mu * (l * l - 1.0) + la * j.ln();
+        let (a11, a12) = (
+            2.0 * mu * lz + la / lz - q * l * l,
+            2.0 * la / l - 2.0 * q * lz * l,
+        );
+        let (a21, a22) = (la / lz, 2.0 * mu * l + 2.0 * la / l);
+        let d = a11 * a22 - a12 * a21;
+        lz -= (f1 * a22 - f2 * a12) / d;
+        l -= (a11 * f2 - a21 * f1) / d;
+    }
+    (b.nodes.clone(), u, lz, l)
+}
+
+#[test]
+fn rigid_wall_compression() {
+    let eps = 100.0;
+    let (x, u, lz, l) = rigid_wall_block("PENALTY", eps);
+    assert!(lz < 0.85, "a large compression is tested: {lz}");
+    let delta = 0.2 * l * l / eps;
+    for (a, xa) in x.iter().enumerate() {
+        let ex = [
+            (l - 1.0) * xa[0],
+            (l - 1.0) * xa[1],
+            (lz - 1.0) * xa[2] - delta,
+        ];
+        for c in 0..3 {
+            assert!(
+                (u[a][c] - ex[c]).abs() < 1e-9,
+                "node {a}: {:?} vs {ex:?}",
+                u[a]
+            );
+        }
+    }
+    // augmented Lagrangian: same stretches, penetration driven towards zero
+    let (x, u, lz, l) = rigid_wall_block("AUGLAG", eps);
+    for (a, xa) in x.iter().enumerate() {
+        let ex = [(l - 1.0) * xa[0], (l - 1.0) * xa[1], (lz - 1.0) * xa[2]];
+        for c in 0..3 {
+            assert!(
+                (u[a][c] - ex[c]).abs() < 1e-4 * delta,
+                "node {a}: {:?} vs {ex:?}",
+                u[a]
+            );
+        }
+    }
 }
