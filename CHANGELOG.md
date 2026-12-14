@@ -12,6 +12,19 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.14.0] - 2026-12-14
+
+### Added
+- **Rigid connectors** (ROADMAP 4.6d): ports of FERigidJoint and FERigidSpring, static.
+  - `rigid joint`: a spherical joint enforced by a penalty on the separation of the two body points, with augmented-Lagrangian updates (`laugon` = 1, the default). Lagrange multipliers are refused.
+  - `rigid spring`: a linear spring between insertion points, with an optional free length.
+  - Both are read from 4.0 `<Rigid><rigid_connector>` and the 2.5 `<Constraints>` form. Forces, moments and the 12 × 12 tangent are FEBio's, and the tangents match central differences of the forces in the bodies' translations and rotations.
+  - Other connector types are refused by name.
+- **Rigid bodies merged through shared nodes**, as FERigidSystem::CreateObjects does. Rigid materials whose elements share nodes form one body, which takes the first material's data; mass and center of mass are summed per domain.
+- **Rigid node sets**: 4.0 `<bc type="rigid">` and 2.5 `<rigid>` attach nodes to a rigid body (FERigidNodeSet).
+- Node sets can be given as `@elem_set:NAME`, the nodes of an element block.
+- Test suite: co27, ri01, ri02, ri04, ri05, ri06 and tu02 now run and match FEBio's gold standards exactly in steps, iterations, residual evaluations and reformations, with data within 3e-12. They are added to the CI `--check` list. 52 of 552 models run; 45 of the 49 with a gold standard are identical.
+
 ## [3.13.0] - 2026-12-14
 
 ### Added

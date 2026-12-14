@@ -14,6 +14,7 @@ co18
 co19
 co20
 co22
+co27
 co31
 co32
 co41
@@ -35,7 +36,13 @@ mi25
 mi26
 mi27
 mi30
+ri01
+ri02
 ri03
+ri04
+ri05
+ri06
 ri07
 tu01
+tu02
 tu03

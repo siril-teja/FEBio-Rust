@@ -35,6 +35,7 @@
 //!   Augmented Lagrangian interfaces are augmented after convergence, as in FEBio's
 //!   `DoAugmentations` (the residual is recomputed and the iterations continue).
 #![allow(clippy::needless_range_loop)]
+use crate::connectors::Connector;
 use crate::constraints::Constraints;
 use crate::contact::{ContactMatrix, SlidingInterface};
 use crate::element::{det3, inv3, ElementTraits, Mat3};
@@ -344,7 +345,7 @@ fn dof_index(s: &str) -> Result<usize, String> {
     }
 }
 
-fn node_list(m: &Model, n: &Node) -> Result<Vec<usize>, String> {
+pub(crate) fn node_list(m: &Model, n: &Node) -> Result<Vec<usize>, String> {
     if let Some(s) = n.attr("node_set") {
         // 4.0: "@surface:NAME" is the node set of a surface's nodes
         if let Some(sname) = s.strip_prefix("@surface:") {
@@ -353,6 +354,20 @@ fn node_list(m: &Model, n: &Node) -> Result<Vec<usize>, String> {
                 .get(sname)
                 .ok_or_else(|| format!("unknown surface {sname}"))?;
             let mut v: Vec<usize> = facets.iter().flat_map(|(_, f)| f.iter().copied()).collect();
+            v.sort_unstable();
+            v.dedup();
+            return Ok(v);
+        }
+        // 4.0: "@elem_set:NAME" is the node set of an element block's nodes
+        if let Some(ename) = s.strip_prefix("@elem_set:") {
+            let blk = m
+                .blocks
+                .iter()
+                .find(|b| b.name.as_deref() == Some(ename))
+                .ok_or_else(|| format!("unknown element set {ename}"))?;
+            let mut v: Vec<usize> = (0..blk.len())
+                .flat_map(|e| blk.element(e).to_vec())
+                .collect();
             v.sort_unstable();
             v.dedup();
             return Ok(v);
@@ -443,8 +458,9 @@ fn read_bcs(m: &Model) -> Result<Vec<Bc>, String> {
                     rval: Vec::new(),
                 });
             }
-            // 2.5 rigid body constraints and loads: read by RigidSystem
-            ("rigid_body", _) => {}
+            // 2.5 rigid body constraints and loads, and rigid node sets (4.0 `bc type="rigid"`,
+            // 2.5 `<rigid>`): read by RigidSystem
+            ("rigid_body", _) | ("bc", "rigid") | ("rigid", _) => {}
             (n, t) => {
                 return Err(format!(
                     "boundary condition <{n} type=\"{t}\"> not supported"
@@ -591,6 +607,8 @@ pub struct StaticSolver<'a> {
     pub node_facet: Vec<NodeOnFacet>,
     /// `<Constraints>`: rigid walls and linear constraint sets
     pub cons: Constraints,
+    /// rigid connectors (joints, springs)
+    pub connectors: Vec<Connector>,
     /// any augmented Lagrangian interface (FEBio's m_baugment)
     augment: bool,
     /// `<Module type="biphasic">`: FEBio runs FEBiphasicSolver, whose iterations add the
@@ -1176,10 +1194,17 @@ impl<'a> StaticSolver<'a> {
                 return Err("linear constraint on a rigid node is not supported".into());
             }
         }
+        let connectors = crate::connectors::from_model(m, &rigid)?;
         // FESolidSolver2: any nonlinear constraint turns augmentations on
         let augment = sliding.iter().any(|c| c.params.laugon)
             || node_facet.iter().any(|c| c.params.laugon)
-            || !cons.is_empty();
+            || !cons.is_empty()
+            || !connectors.is_empty();
+        // FERigidConnector::BuildMatrixProfile: the two bodies' equations
+        let extra: Vec<Vec<i64>> = connectors
+            .iter()
+            .map(|c| [rlm[c.a].as_slice(), rlm[c.b].as_slice()].concat())
+            .collect();
         let mut s = StaticSolver {
             m,
             ctrl,
@@ -1197,12 +1222,13 @@ impl<'a> StaticSolver<'a> {
             sliding,
             node_facet,
             cons,
+            connectors,
             augment,
             biphasic: m
                 .module
                 .as_deref()
                 .is_some_and(|s| s.eq_ignore_ascii_case("biphasic")),
-            extra: Vec::new(),
+            extra,
             surface_forces: Vec::new(),
             u: vec![[0.0; 3]; n],
             ut: vec![0.0; neq],
@@ -1682,6 +1708,9 @@ impl<'a> StaticSolver<'a> {
         for l in &mut self.cons.linear {
             conv = l.augment(naug, &self.m.nodes, &x) && conv;
         }
+        for c in &mut self.connectors {
+            conv = c.augment(&self.rigid) && conv;
+        }
         conv
     }
 
@@ -2072,6 +2101,15 @@ impl<'a> StaticSolver<'a> {
                 self.add_nodal_force(&mut r, a, f, &x[a]);
             }
         }
+        // rigid connectors (FERigidConnector::LoadVector)
+        for c in &self.connectors {
+            let fe = c.forces(&self.rigid);
+            for (j, &l) in self.rlm[c.a].iter().chain(&self.rlm[c.b]).enumerate() {
+                if l >= 0 {
+                    r[l as usize] += fe[j];
+                }
+            }
+        }
         // rigid body forces and moments (FERigidBodyForce/Moment, load type LOAD)
         for (b, body) in self.rigid.bodies.iter().enumerate() {
             let fa = body.applied(&self.lcs, t).map_err(StepError::Linear)?;
@@ -2421,6 +2459,10 @@ impl<'a> StaticSolver<'a> {
         }
         for (nodes, ke) in &cms {
             self.assemble_nodes(&mut whole, nodes, ke, ui, &x);
+        }
+        for c in &self.connectors {
+            let lm = [self.rlm[c.a].as_slice(), self.rlm[c.b].as_slice()].concat();
+            self.assemble(&mut whole, &lm, &c.stiffness(&self.rigid), ui);
         }
         let t3 = Instant::now();
         self.prof.ref_other += (t3 - t2).as_secs_f64();
@@ -3143,6 +3185,7 @@ impl<'a> StaticSolver<'a> {
                 // FEBio's shallow restart snapshot restores rigid walls but not the
                 // multipliers of linear constraint sets (serialized only when deep)
                 self.cons.walls.clone(),
+                self.connectors.clone(),
             );
             let new_time = self.time + dt;
             self.time = if new_time > tend { tend } else { new_time };
@@ -3210,6 +3253,7 @@ impl<'a> StaticSolver<'a> {
                                 self.sliding,
                                 self.node_facet,
                                 self.cons.walls,
+                                self.connectors,
                             ) = saved;
                             dt = st.retry(dt);
                             retries += 1;

@@ -460,6 +460,8 @@ impl Constraints {
                 ("constraint", "linear constraint") => {
                     out.linear.push(LinearConstraintSet::new(m, c)?)
                 }
+                // 2.5 rigid connectors: read by connectors::from_model
+                ("constraint", "rigid joint" | "rigid spring") => {}
                 (n, t) => return Err(format!("<Constraints>: <{n} type=\"{t}\"> not supported")),
             }
         }

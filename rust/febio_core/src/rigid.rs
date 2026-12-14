@@ -1,10 +1,13 @@
 //! Rigid bodies (ROADMAP 4.6), as FEBio defines them (FEBioMech/FERigidBody.cpp,
 //! FERigidSolidDomain.cpp, FERigidSystem.cpp, FERigidSolver.cpp, FERigidForce.cpp).
 //!
-//! * Every `rigid body` material is one body. Its mass and center of mass come from its
-//!   elements, integrated with the elements' default rules (density * det J0 * w), unless
-//!   `center_of_mass` is given.
-//! * The nodes of its elements are rigid nodes: x = r_t + Q (X - r_0), with r_0, r_t the
+//! * Every `rigid body` material is one body, except that materials whose elements share
+//!   nodes are merged into one (FERigidSystem::CreateObjects; the body takes the first
+//!   material's data). Its mass and center of mass come from its elements, integrated
+//!   with the elements' default rules (density * det J0 * w), unless `center_of_mass` is
+//!   given.
+//! * The nodes of its elements, and of its rigid node sets (`bc type="rigid"`), are rigid
+//!   nodes: x = r_t + Q (X - r_0), with r_0, r_t the
 //!   reference and current center of mass and Q the body's unit quaternion.
 //! * Six degrees of freedom: translation of the center of mass and rotation (global axes).
 //!   `fixed` removes some; `force` loads them (bc x/y/z: force, Rx/Ry/Rz: moment about
@@ -243,6 +246,8 @@ impl RigidBody {
 /// The rigid bodies of a model and its rigid nodes.
 #[derive(Clone, Debug, Default)]
 pub struct RigidSystem {
+    /// rigid body of each material (None: not rigid)
+    pub mat_body: Vec<Option<usize>>,
     pub bodies: Vec<RigidBody>,
     /// body of each node, if the node is rigid
     pub node_body: Vec<Option<usize>>,
@@ -273,59 +278,124 @@ fn lc_of(n: &Node) -> Result<Option<i64>, String> {
 
 impl RigidSystem {
     pub fn from_model(m: &Model) -> Result<RigidSystem, String> {
-        let mut bodies: Vec<RigidBody> = Vec::new();
+        // FERigidSystem::CreateObjects: one body per rigid material, then bodies whose
+        // elements share nodes are merged (the lower index wins); a node takes the rigid
+        // material of the last solid domain (in order) that contains it
+        let nmat = m.materials.len();
+        let mut mrb: Vec<i64> = vec![-1; nmat];
+        let mut n = 0;
         for (k, mat) in m.materials.iter().enumerate() {
             if mat.kind == "rigid body" {
-                bodies.push(RigidBody {
-                    material: k,
-                    mass: 0.0,
-                    r0: [0.0; 3],
-                    rt: [0.0; 3],
-                    q: Quat::IDENTITY,
-                    euler: [0.0; 3],
-                    fixed: [false; 6],
-                    loads: Vec::new(),
-                    presc: [None; 6],
-                    ut: [0.0; 6],
-                    up: [0.0; 6],
-                });
+                mrb[k] = n;
+                n += 1;
             }
         }
-        let mats: Vec<usize> = bodies.iter().map(|b| b.material).collect();
-        let body_of_mat = |k: usize| mats.iter().position(|&b| b == k);
-        let mut node_body = vec![None; m.node_count()];
-        let mut com = vec![[0.0; 3]; bodies.len()];
-        for blk in m.blocks.iter().filter(|b| b.kind.is_solid()) {
-            let Some(mk) = blk.material.as_deref().and_then(|s| m.material_index(s)) else {
-                continue;
-            };
-            let Some(bi) = body_of_mat(mk) else { continue };
-            let dens = m.materials[mk].param("density").unwrap_or(1.0);
-            let tr = ElementTraits::new(&blk.kind);
+        let rigid_blocks: Vec<(usize, &crate::model::ElementBlock)> = m
+            .blocks
+            .iter()
+            .filter_map(|blk| {
+                let mk = blk.material.as_deref().and_then(|s| m.material_index(s))?;
+                (mrb[mk] >= 0).then_some((mk, blk))
+            })
+            .collect();
+        if let Some((_, b)) = rigid_blocks.iter().find(|(_, b)| !b.kind.is_solid()) {
+            return Err(format!(
+                "rigid shell domain {} is not supported",
+                b.name.as_deref().unwrap_or("?")
+            ));
+        }
+        let mut rid: Vec<Option<usize>> = vec![None; m.node_count()];
+        for (mk, blk) in &rigid_blocks {
             for e in 0..blk.len() {
-                let conn = blk.element(e);
-                for &a in conn {
-                    match node_body[a] {
-                        None => node_body[a] = Some(bi),
-                        Some(o) if o != bi => {
-                            return Err(format!(
-                                "node {} belongs to two rigid bodies",
-                                m.node_ids[a]
-                            ))
+                for &a in blk.element(e) {
+                    rid[a] = Some(*mk);
+                }
+            }
+        }
+        loop {
+            let mut done = true;
+            for (_, blk) in &rigid_blocks {
+                for e in 0..blk.len() {
+                    let conn = blk.element(e);
+                    let mm = rid[conn[0]].expect("rigid element node");
+                    for &a in &conn[1..] {
+                        let nn = rid[a].expect("rigid element node");
+                        if mrb[nn] != mrb[mm] {
+                            if mrb[nn] < mrb[mm] {
+                                mrb[mm] = mrb[nn];
+                            } else {
+                                mrb[nn] = mrb[mm];
+                            }
+                            done = false;
                         }
-                        _ => {}
                     }
                 }
+            }
+            if done {
+                break;
+            }
+        }
+        // reindex the bodies left after merging
+        let mut mrc: Vec<i64> = vec![-1; nmat];
+        for &b in &mrb {
+            if b >= 0 {
+                mrc[b as usize] = 0;
+            }
+        }
+        let mut nrb = 0;
+        for c in mrc.iter_mut() {
+            if *c == 0 {
+                *c = nrb;
+                nrb += 1;
+            }
+        }
+        let mat_body: Vec<Option<usize>> = mrb
+            .iter()
+            .map(|&b| (b >= 0).then(|| mrc[b as usize] as usize))
+            .collect();
+        let mut bodies: Vec<RigidBody> = Vec::new();
+        for i in 0..nrb as usize {
+            // the body takes the data of its first material
+            let k = mat_body.iter().position(|&b| b == Some(i)).unwrap();
+            bodies.push(RigidBody {
+                material: k,
+                mass: 0.0,
+                r0: [0.0; 3],
+                rt: [0.0; 3],
+                q: Quat::IDENTITY,
+                euler: [0.0; 3],
+                fixed: [false; 6],
+                loads: Vec::new(),
+                presc: [None; 6],
+                ut: [0.0; 6],
+                up: [0.0; 6],
+            });
+        }
+        let node_body: Vec<Option<usize>> =
+            rid.iter().map(|r| r.and_then(|mk| mat_body[mk])).collect();
+        // mass and center of mass: domain sums, added per body (FERigidBody::UpdateCOM)
+        let mut com = vec![[0.0; 3]; bodies.len()];
+        for (mk, blk) in &rigid_blocks {
+            let bi = mat_body[*mk].unwrap();
+            let dens = m.materials[*mk].param("density").unwrap_or(1.0);
+            let tr = ElementTraits::new(&blk.kind);
+            let (mut mass, mut c) = (0.0, [0.0; 3]);
+            for e in 0..blk.len() {
+                let conn = blk.element(e);
                 let x0: Vec<[f64; 3]> = conn.iter().map(|&a| m.nodes[a]).collect();
                 for g in 0..tr.gauss_points() {
                     let dm = dens * det3(&tr.jacobian(&x0, g)) * tr.weights[g];
-                    bodies[bi].mass += dm;
+                    mass += dm;
                     for (a, h) in tr.h[g].iter().enumerate() {
                         for i in 0..3 {
-                            com[bi][i] += x0[a][i] * h * dm;
+                            c[i] += x0[a][i] * h * dm;
                         }
                     }
                 }
+            }
+            bodies[bi].mass += mass;
+            for i in 0..3 {
+                com[bi][i] += c[i];
             }
         }
         for (b, c) in bodies.iter_mut().zip(&com) {
@@ -348,19 +418,50 @@ impl RigidSystem {
             };
             b.rt = b.r0;
         }
-        let mut rs = RigidSystem { bodies, node_body };
+        let mut rs = RigidSystem {
+            bodies,
+            node_body,
+            mat_body,
+        };
         rs.read_bcs(m)?;
+        rs.read_node_sets(m)?;
         Ok(rs)
     }
 
-    fn body(&self, m: &Model, key: &str) -> Result<usize, String> {
+    /// the rigid body of a rigid material (by id or name)
+    pub fn body(&self, m: &Model, key: &str) -> Result<usize, String> {
         let mk = m
             .material_index(key)
             .ok_or_else(|| format!("unknown rigid material {key}"))?;
-        self.bodies
-            .iter()
-            .position(|b| b.material == mk)
-            .ok_or_else(|| format!("material {key} is not a rigid body"))
+        self.mat_body[mk].ok_or_else(|| format!("material {key} is not a rigid body"))
+    }
+
+    /// rigid node sets (FERigidNodeSet): 4.0 `<bc type="rigid" node_set><rb>`, 2.5
+    /// `<rigid rb node_set>`; the nodes move with the body from the start
+    fn read_node_sets(&mut self, m: &Model) -> Result<(), String> {
+        let Some(sec) = m.section("Boundary") else {
+            return Ok(());
+        };
+        for b in &sec.children {
+            let key = match (b.name.as_str(), b.attr("type").unwrap_or("")) {
+                ("bc", "rigid") => b
+                    .child("rb")
+                    .map(|n| n.text.clone())
+                    .ok_or("rigid node set without rb")?,
+                ("rigid", _) => b.attr("rb").ok_or("<rigid> without rb")?.to_string(),
+                _ => continue,
+            };
+            for c in &b.children {
+                if !matches!(c.name.as_str(), "rb" | "node") {
+                    return Err(format!("rigid node set: <{}> not supported", c.name));
+                }
+            }
+            let body = self.body(m, &key)?;
+            for a in crate::solver::node_list(m, b)? {
+                self.node_body[a] = Some(body);
+            }
+        }
+        Ok(())
     }
 
     /// fixed dofs and applied forces and moments: 2.5 `<Boundary><rigid_body mat>`,
@@ -397,6 +498,10 @@ impl RigidSystem {
         }
         if let Some(sec) = m.section("Rigid") {
             for c in &sec.children {
+                if c.name == "rigid_connector" {
+                    // read by connectors::from_model
+                    continue;
+                }
                 let ty = c.attr("type").unwrap_or("");
                 let rb = c
                     .child("rb")
