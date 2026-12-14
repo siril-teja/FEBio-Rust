@@ -17,6 +17,10 @@
 //! * Stiffness: FEElasticSolidDomain's material + geometric element stiffness, springs, and
 //!   pressure loads (FEPressureLoad), assembled into a symmetric (lower CSC) or general
 //!   (CSR) sparse matrix, factorized by the Rust sparse direct solver (febio_rs_solver).
+//! * Three-field domains (FE3FieldElasticSolidDomain, static): uncoupled materials on hex8,
+//!   penta6 and pyra5 (`use_three_field_hex`, default on), tet10 (`use_three_field_tet`) or
+//!   a `three-field-solid` domain use the element pressure U'(J̄), J̄ = v / V, with the
+//!   dilatational stiffness U''(J̄) / V gradN ⊗ gradN.
 //!
 //! * Rigid bodies (FEBioMech/FERigidSolver.cpp): six equations per body after the nodal
 //!   ones (fixed dofs have none, prescribed ones a unit diagonal); rigid nodes have no
@@ -34,7 +38,7 @@
 use crate::contact::{ContactMatrix, SlidingInterface};
 use crate::element::{det3, inv3, ElementTraits, Mat3};
 use crate::loadcurve::{LoadCurve, LoadCurves};
-use crate::material::{from_model, ElasticMaterial, Point};
+use crate::material::{from_model, pressure_tangent, to_voigt, ElasticMaterial, Point};
 use crate::model::{Model, Node};
 use crate::node_facet::NodeOnFacet;
 use crate::output::{fmt_e, fmt_g};
@@ -69,12 +73,19 @@ pub struct Control {
     pub min_residual: f64,
     pub max_residual: f64,
     pub diverge_reform: bool,
+    /// `reform_augment`: reform the stiffness after each augmentation (FEBio also does
+    /// with full Newton, `max_ups` = 0)
+    pub reform_augment: bool,
     pub reform_each_time_step: bool,
     pub symmetric: bool,
     /// `symmetric_stiffness` = "preferred": symmetric unless a load or contact interface
     /// sets its own `symmetric_stiffness` to 0 (FEBio's `FESolver::PreferredMatrixType`)
     pub symmetric_preferred: bool,
     pub stepper: Option<TimeStepper>,
+    /// `use_three_field_hex` / `use_three_field_tet`: uncoupled materials on hex8/penta6
+    /// (default on) and tets (default off) use the three-field formulation
+    pub three_field_hex: bool,
+    pub three_field_tet: bool,
 }
 
 impl Default for Control {
@@ -101,6 +112,9 @@ impl Default for Control {
             symmetric: true,
             symmetric_preferred: false,
             stepper: None,
+            reform_augment: false,
+            three_field_hex: true,
+            three_field_tet: false,
         }
     }
 }
@@ -238,6 +252,9 @@ impl Control {
                     }
                 }
                 "solver" => self.read(k)?,
+                "reform_augment" => self.reform_augment = flag(v)?,
+                "use_three_field_hex" => self.three_field_hex = flag(v)?,
+                "use_three_field_tet" => self.three_field_tet = flag(v)?,
                 "time_stepper" => {
                     let mut ts = TimeStepper::default();
                     for q in &k.children {
@@ -277,7 +294,6 @@ impl Control {
                 | "alpha"
                 | "beta"
                 | "gamma"
-                | "reform_augment"
                 | "plot_range"
                 | "plot_zero_state"
                 | "adaptor_re_solve"
@@ -445,6 +461,9 @@ type Elem = (Vec<usize>, Mat3, Vec<[f64; 3]>);
 struct Block {
     tr: ElementTraits,
     mat: Box<dyn ElasticMaterial>,
+    /// three-field (mean dilatation) formulation of an uncoupled material
+    /// (FE3FieldElasticSolidDomain): reference volume of each element, sum detJ0 w
+    v0: Option<Vec<f64>>,
     /// node indices, local axes and integration point positions of each element
     elems: Vec<Elem>,
     /// reference shape-function gradients dH_a/dX of each element, [g * nodes + a]
@@ -719,6 +738,34 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 }
 
 /// internal force integral (sum of B^T sigma w) of element e of block b at positions x
+/// three-field element: the element volume ratio J̄ = v / V (v = sum detJt w) and
+/// the element pressure U'(J̄) (FE3FieldElasticSolidDomain::UpdateElementStress)
+fn three_field_pressure(b: &Block, e: usize, xt: &[[f64; 3]]) -> Option<(f64, f64)> {
+    let (v0, um) = (b.v0.as_ref()?, b.mat.uncoupled()?);
+    let mut gr = [[0.0; 3]; MAXN];
+    let mut v = 0.0;
+    for g in 0..b.tr.gauss_points() {
+        v += kinematics(&b.tr, &b.g0[e], xt, g, &mut gr).1 * b.tr.weights[g];
+    }
+    let jbar = v / v0[e];
+    Some((jbar, um.uj(jbar)))
+}
+
+/// Cauchy stress at a point: the material's, or for a three-field element the
+/// deviatoric stress plus the element pressure
+fn point_stress(b: &Block, f: &Mat3, pt: &Point, tf: Option<(f64, f64)>) -> Mat3 {
+    match (tf, b.mat.uncoupled()) {
+        (Some((_, ep)), Some(um)) => {
+            let mut s = um.dev_stress(f, pt);
+            for (i, row) in s.iter_mut().enumerate() {
+                row[i] += ep;
+            }
+            s
+        }
+        _ => b.mat.stress(f, pt),
+    }
+}
+
 fn element_forces(b: &Block, e: usize, x: &[[f64; 3]]) -> Result<Vec<[f64; 3]>, StepError> {
     let (conn, q, r0) = &b.elems[e];
     let n = conn.len();
@@ -729,12 +776,13 @@ fn element_forces(b: &Block, e: usize, x: &[[f64; 3]]) -> Result<Vec<[f64; 3]>, 
     let xt = &xt[..n];
     let mut fe = vec![[0.0; 3]; n];
     let mut gr = [[0.0; 3]; MAXN];
+    let tf = three_field_pressure(b, e, xt);
     for g in 0..b.tr.gauss_points() {
         let (f, detj) = kinematics(&b.tr, &b.g0[e], xt, g, &mut gr);
         if det3(&f) <= 0.0 {
             return Err(StepError::NegativeJacobian);
         }
-        let s = b.mat.stress(&f, &Point { q: *q, r0: r0[g] });
+        let s = point_stress(b, &f, &Point { q: *q, r0: r0[g] }, tf);
         if detj <= 0.0 {
             return Err(StepError::NegativeJacobian);
         }
@@ -761,11 +809,28 @@ fn element_stiffness(b: &Block, e: usize, x: &[[f64; 3]]) -> Vec<f64> {
     let xt = &xt[..ne];
     let mut ke = vec![0.0; m * m];
     let mut gr = [[0.0; 3]; MAXN];
+    let tf = three_field_pressure(b, e, xt);
+    // three-field dilatational stiffness U''(J̄)/V gradN ⊗ gradN, gradN = sum grad N detJt w
+    let mut grad_n = vec![0.0; if tf.is_some() { m } else { 0 }];
     for g in 0..b.tr.gauss_points() {
         let (f, detj) = kinematics(&b.tr, &b.g0[e], xt, g, &mut gr);
         let pt = Point { q: *q, r0: r0[g] };
-        let (s, dm) = b.mat.stress_tangent(&f, &pt);
+        let (s, dm) = match (tf, b.mat.uncoupled()) {
+            (Some((_, ep)), Some(um)) => {
+                let mut c = um.dev_tangent(&f, &pt);
+                pressure_tangent(ep, &mut c);
+                (point_stress(b, &f, &pt, tf), to_voigt(&c))
+            }
+            _ => b.mat.stress_tangent(&f, &pt),
+        };
         let w = detj * b.tr.weights[g];
+        if !grad_n.is_empty() {
+            for (a, gx) in gr[..ne].iter().enumerate() {
+                for d in 0..3 {
+                    grad_n[3 * a + d] += gx[d] * w;
+                }
+            }
+        }
         // geometric stiffness
         for i in 0..ne {
             for j in 0..ne {
@@ -803,6 +868,14 @@ fn element_stiffness(b: &Block, e: usize, x: &[[f64; 3]]) -> Vec<f64> {
             }
         }
     }
+    if let (Some((jbar, _)), Some(um), Some(v0)) = (tf, b.mat.uncoupled(), b.v0.as_ref()) {
+        let k = um.ujj(jbar) / v0[e];
+        for i in 0..m {
+            for j in 0..m {
+                ke[i * m + j] += k * grad_n[i] * grad_n[j];
+            }
+        }
+    }
     ke
 }
 
@@ -834,10 +907,15 @@ impl<'a> StaticSolver<'a> {
         if let Some(sec) = m.section("MeshDomains") {
             for d in &sec.children {
                 let ty = d.attr("type").unwrap_or("");
+                // three-field domain parameters: the augmented Lagrangian is not supported
+                let params_ok = d.children.iter().all(|c| {
+                    matches!(c.name.as_str(), "laugon" | "atol" | "minaug" | "maxaug")
+                        && (c.name != "laugon" || matches!(c.text.trim(), "0" | "false"))
+                });
                 let ok = d.name == "SolidDomain"
-                    && matches!(ty, "" | "elastic-solid")
-                    && d.attr("elem_type").is_none()
-                    && d.children.is_empty();
+                    && matches!(ty, "" | "elastic-solid" | "three-field-solid")
+                    && d.attr("elem_type").is_none_or(|e| e == "default")
+                    && params_ok;
                 if !ok && d.name == "SolidDomain" {
                     return Err(format!(
                         "<SolidDomain type=\"{ty}\"> (domain {}) is not supported yet",
@@ -878,6 +956,37 @@ impl<'a> StaticSolver<'a> {
             }
             let mat = from_model(&m.materials[mk])?;
             let tr = ElementTraits::new(&b.kind);
+            // FESolidDomainFactory: the domain type given in <MeshDomains>, else three-field
+            // for uncoupled materials on hex8/penta6 (use_three_field_hex) or tets
+            // (use_three_field_tet)
+            let dom_type = m
+                .section("MeshDomains")
+                .and_then(|sec| {
+                    sec.children
+                        .iter()
+                        .find(|d| d.name == "SolidDomain" && d.attr("name") == b.name.as_deref())
+                })
+                .and_then(|d| d.attr("type"))
+                .unwrap_or("");
+            let three_field = mat.uncoupled().is_some()
+                && match dom_type {
+                    "three-field-solid" => true,
+                    "elastic-solid" => false,
+                    _ => match b.kind {
+                        crate::model::ElemType::Hex8
+                        | crate::model::ElemType::Penta6
+                        | crate::model::ElemType::Pyra5 => ctrl.three_field_hex,
+                        // FESolidDomainFactory: tet4 is never three-field by default
+                        crate::model::ElemType::Tet10 => ctrl.three_field_tet,
+                        _ => false,
+                    },
+                };
+            if dom_type == "three-field-solid" && mat.uncoupled().is_none() {
+                return Err(format!(
+                    "three-field domain {} needs an uncoupled material",
+                    b.name.as_deref().unwrap_or("?")
+                ));
+            }
             let elems: Vec<Elem> = (0..b.len())
                 .map(|e| {
                     let conn = b.element(e).to_vec();
@@ -904,8 +1013,27 @@ impl<'a> StaticSolver<'a> {
                 ));
             }
             let g0 = reference_gradients(&tr, &elems, &m.nodes);
+            let v0 = three_field.then(|| {
+                elems
+                    .iter()
+                    .map(|(conn, _, _)| {
+                        let x0: Vec<[f64; 3]> = conn.iter().map(|&a| m.nodes[a]).collect();
+                        let mut v = 0.0;
+                        for g in 0..tr.gauss_points() {
+                            v += det3(&tr.jacobian(&x0, g)) * tr.weights[g];
+                        }
+                        v
+                    })
+                    .collect()
+            });
             block_of[bi] = Some(blocks.len());
-            blocks.push(Block { tr, mat, elems, g0 });
+            blocks.push(Block {
+                tr,
+                mat,
+                v0,
+                elems,
+                g0,
+            });
         }
         let springs = Springs::from_model(m, &lcs)?;
         let mut loads = Vec::new();
@@ -1589,6 +1717,47 @@ impl<'a> StaticSolver<'a> {
         s
     }
 
+    /// converged step: Ut += Ui (FESolidSolver2::UpdateIncrements with emap true). Rigid
+    /// rotations compose the Cayley step increment with the exponential-map total, so the
+    /// total rotation entries hold the rotation vector (as in FEBio's `solution_norm`)
+    fn update_total(&mut self) {
+        let mut rot = vec![false; self.neq];
+        for lm in &self.rlm {
+            if lm[3..].iter().all(|&n| n < 0) {
+                continue;
+            }
+            let (mut v_t, mut v_i) = ([0.0; 3], [0.0; 3]);
+            for j in 0..3 {
+                if lm[3 + j] >= 0 {
+                    let n = lm[3 + j] as usize;
+                    v_t[j] = self.ut[n];
+                    v_i[j] = self.ui_step[n];
+                    rot[n] = true;
+                }
+            }
+            let q = cayley(v_i).mul(&Quat::from_rotation_vector(v_t)).unit();
+            // quatd::GetVector() * GetAngle()
+            let mut r = [q.x, q.y, q.z];
+            let sha = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
+            if sha != 0.0 {
+                for c in r.iter_mut() {
+                    *c /= sha;
+                }
+            }
+            let angle = sha.atan2(q.w) * 2.0;
+            for j in 0..3 {
+                if lm[3 + j] >= 0 {
+                    self.ut[lm[3 + j] as usize] = r[j] * angle;
+                }
+            }
+        }
+        for i in 0..self.neq {
+            if !rot[i] {
+                self.ut[i] += self.ui_step[i];
+            }
+        }
+    }
+
     /// FERigidSolverNew::UpdateIncrements (emap false): Ui += ui, rotations composed with
     /// Cayley transforms
     fn update_increments(&mut self, ui: &[f64]) {
@@ -1723,14 +1892,16 @@ impl<'a> StaticSolver<'a> {
             b.elems
                 .par_iter()
                 .zip(&b.g0)
-                .map(|((conn, q, r0), g0)| {
+                .enumerate()
+                .map(|(e, ((conn, q, r0), g0))| {
                     let xt: Vec<[f64; 3]> = conn.iter().map(|&a| x[a]).collect();
+                    let tf = three_field_pressure(b, e, &xt);
                     let mut gr = [[0.0; 3]; MAXN];
                     let mut s = [0.0; 6];
                     let mut j = 0.0;
                     for g in 0..ng {
                         let (f, _) = kinematics(&b.tr, g0, &xt, g, &mut gr);
-                        let sg = b.mat.stress(&f, &Point { q: *q, r0: r0[g] });
+                        let sg = point_stress(b, &f, &Point { q: *q, r0: r0[g] }, tf);
                         s[0] += sg[0][0];
                         s[1] += sg[1][1];
                         s[2] += sg[2][2];
@@ -2623,6 +2794,11 @@ impl<'a> StaticSolver<'a> {
                         r0 = self.residual(t)?;
                         // PreSolveUpdate
                         self.qn_new = true;
+                        // full Newton, or reform_augment: reform after the augmentation
+                        if c.max_ups == 0 || c.reform_augment {
+                            let zero = vec![0.0; self.neq];
+                            self.reform(&zero, t)?;
+                        }
                     }
                 }
                 niter += 1;
@@ -2651,9 +2827,7 @@ impl<'a> StaticSolver<'a> {
             }
             r0 = r1;
         }
-        for i in 0..self.neq {
-            self.ut[i] += self.ui_step[i];
-        }
+        self.update_total();
         self.ui_step = vec![0.0; self.neq];
         self.naug = naug;
         Ok((niter, self.ntotref, self.nrhs))
@@ -3135,5 +3309,64 @@ impl StepperState {
             self.next_must += 1;
         }
         dtnew
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// one distorted hex8 (non-uniform J) with Mooney-Rivlin: the three-field element
+    /// stiffness must be the derivative of the three-field internal force
+    #[test]
+    fn three_field_stiffness_is_consistent() {
+        let feb = r#"<?xml version="1.0"?><febio_spec version="4.0">
+<Module type="solid"/><Control><analysis>STATIC</analysis><time_steps>1</time_steps><step_size>1</step_size></Control>
+<Material><material id="1" name="m" type="Mooney-Rivlin"><c1>0.3</c1><c2>0.05</c2><k>20</k></material></Material>
+<Mesh><Nodes name="all">
+<node id="1">0,0,0</node><node id="2">1,0,0</node><node id="3">1,1,0</node><node id="4">0,1,0</node>
+<node id="5">0,0,1</node><node id="6">1,0,1</node><node id="7">1,1,1</node><node id="8">0,1,1</node>
+</Nodes><Elements type="hex8" name="b"><elem id="1">1,2,3,4,5,6,7,8</elem></Elements></Mesh>
+<MeshDomains><SolidDomain name="b" mat="m"/></MeshDomains>
+</febio_spec>"#;
+        let m = crate::feb::read_str(feb).unwrap();
+        let s = StaticSolver::new(&m, 1).unwrap();
+        let b = &s.blocks[0];
+        assert!(
+            b.v0.is_some(),
+            "hex8 + uncoupled material defaults to three-field"
+        );
+        // a distorted current configuration with a non-uniform volume ratio
+        let mut x: Vec<[f64; 3]> = m.nodes.clone();
+        let warp = [0.13, -0.07, 0.21, 0.05, -0.11, 0.17, -0.04, 0.09];
+        for (a, xa) in x.iter_mut().enumerate() {
+            xa[0] = 1.1 * xa[0] + 0.1 * xa[2] + warp[a] * 0.5;
+            xa[1] = 0.9 * xa[1] + warp[(a + 3) % 8] * 0.4;
+            xa[2] = 1.05 * xa[2] + warp[(a + 5) % 8] * 0.3 + 0.08 * xa[0] * xa[1];
+        }
+        let ke = element_stiffness(b, 0, &x);
+        let h = 1e-6;
+        let mut worst: f64 = 0.0;
+        let scale = ke.iter().fold(0.0f64, |a, v| a.max(v.abs()));
+        for j in 0..8 {
+            for c in 0..3 {
+                let mut xp = x.clone();
+                let mut xm = x.clone();
+                xp[j][c] += h;
+                xm[j][c] -= h;
+                let fp = element_forces(b, 0, &xp).unwrap();
+                let fm = element_forces(b, 0, &xm).unwrap();
+                for i in 0..8 {
+                    for d in 0..3 {
+                        let fd = (fp[i][d] - fm[i][d]) / (2.0 * h);
+                        worst = worst.max((fd - ke[(3 * i + d) * 24 + 3 * j + c]).abs());
+                    }
+                }
+            }
+        }
+        assert!(
+            worst < 1e-6 * scale,
+            "stiffness mismatch {worst:e} (scale {scale:e})"
+        );
     }
 }

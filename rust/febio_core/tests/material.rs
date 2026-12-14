@@ -2,8 +2,8 @@
 //! tangent against a finite-difference Truesdell rate of the Kirchhoff stress.
 use febio_core::element::{det3, Mat3};
 use febio_core::material::{
-    ElasticMaterial, FiberDir, FiberExpPow, HolmesMow, LocalAxes, Mixture, NeoHookean,
-    OrthoElastic, Point,
+    ElasticMaterial, FiberDir, FiberExpPow, HolmesMow, LocalAxes, Mixture, MooneyRivlin,
+    NeoHookean, OrthoElastic, Point, Volumetric,
 };
 
 fn ortho() -> OrthoElastic {
@@ -23,6 +23,15 @@ fn fiber(phi_deg: f64) -> FiberExpPow {
         mu: 0.0,
         lam0: 1.0,
         dir: FiberDir::Fixed([ph.sin(), 0.0, ph.cos()]),
+    }
+}
+
+/// Mooney-Rivlin with the given volumetric pressure model
+fn mr(model: u8) -> MooneyRivlin {
+    MooneyRivlin {
+        c1: 0.3,
+        c2: 0.05,
+        vol: Volumetric { k: 20.0, model },
     }
 }
 
@@ -62,6 +71,10 @@ fn mats() -> Vec<(&'static str, Box<dyn ElasticMaterial>)> {
             }),
         ),
         ("annulus mixture", Box::new(annulus())),
+        ("Mooney-Rivlin", Box::new(mr(0))),
+        ("Mooney-Rivlin NIKE3D", Box::new(mr(1))),
+        ("Mooney-Rivlin Abaqus", Box::new(mr(2))),
+        ("Mooney-Rivlin GOH", Box::new(mr(3))),
         (
             "cylindrical fiber",
             Box::new(FiberExpPow {
@@ -149,6 +162,22 @@ fn small_strain_limit() {
     assert!((s[0][1] - 2.0 * g12 * eps * h[0][1]).abs() < 1e-6 * eps * g12);
     assert!((s[1][2] - 2.0 * g23 * eps * h[1][2]).abs() < 1e-6 * eps * g23);
     assert!((s[0][2] - 2.0 * g31 * eps * h[0][2]).abs() < 1e-6 * eps * g31);
+    // Mooney-Rivlin: mu = 2 (c1 + c2), bulk modulus k for every pressure model
+    for model in 0..4 {
+        let m = mr(model);
+        let (mu, k) = (2.0 * (m.c1 + m.c2), m.vol.k);
+        let s = m.stress(&f, &Point::global());
+        for i in 0..3 {
+            for j in 0..3 {
+                let dev = h[i][j] - tr / 3.0 * I3[i][j];
+                let lin = eps * (k * tr * I3[i][j] + 2.0 * mu * dev);
+                assert!(
+                    (s[i][j] - lin).abs() < 1e-6 * eps * k,
+                    "Mooney-Rivlin model {model} {i}{j}"
+                );
+            }
+        }
+    }
 }
 
 /// J c : d = d(tau)/dt - l tau - tau l^T with l = d (symmetric), tau = J sigma.

@@ -82,6 +82,7 @@ Status: ✅ done · 🟡 partly done · 🔄 in progress · ⬜ planned · ➖ c
 | 4.2 | `.feb` reader (2.5 / 4.0) | ✅ |
 | 4.3 | Elements: hex8, tet4, tet10 | ✅ |
 | 4.4 | Materials: neo-Hookean, orthotropic elastic | ✅ |
+| 4.4b | Uncoupled materials (Mooney-Rivlin; FEBio's four `pressure_model` volumetric energies) and the three-field (mean dilatation) solid domain with FEBio's default domain selection | ✅ 3.12.0 |
 | 4.5 | Materials: Holmes–Mow + fiber-exp-pow mixtures, local axes | ✅ |
 | 4.6 | Rigid bodies, nonlinear springs, pressure loads | ✅ |
 | 4.6b | Prescribed rigid motion (4.0 `rigid_displacement`, `rigid_rotation`; 2.5 `<prescribed>`): FEBio's prescribed rigid equations, right-hand-side columns and absolute rotation from the prescribed rotation vector | ✅ 3.11.0 |
