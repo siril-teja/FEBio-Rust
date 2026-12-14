@@ -12,6 +12,16 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.15.0] - 2026-12-14
+
+### Added
+- **Revolute, prismatic and cylindrical rigid joints** (ROADMAP 4.6e): ports of FERigidRevoluteJoint, FERigidPrismaticJoint and FERigidCylindricalJoint, static, penalty and augmented Lagrangian.
+  - Load-curve driven `translation` and `rotation` (prescribed, with `prescribed_translation` / `prescribed_rotation`) or `force` and `moment` (applied) along the joint axis; `torsion_stiffness` on revolute joints; `auto_penalty`.
+  - Forces, moments, the 12 × 12 tangent and the augmentation tests (`gaptol`, `angtol`, `tolerance`, `minaug`, `maxaug`) are FEBio's. The tangents match central differences without applied joint loads; FEBio leaves out the derivative of an applied joint force or moment, and so does the core, so iterations match FEBio's. Damping (dynamics) and Lagrange multipliers are refused.
+- **`full Newton`** quasi-Newton strategy (FEFullNewtonStrategy): a reformation every iteration.
+- Rigid body reaction forces and moments (log `Fx` … `Mz`) include the connectors' forces, as FEBio's `m_Fr`, `m_Mr` do.
+- Test suite: rj01, rj06, rj08, rj09 and rj15 now match FEBio's gold standards exactly in steps, iterations, residual evaluations and reformations, with data within 2e-12, and are added to the CI `--check` list. rj05 (moment penalty 1e18) matches its data (6e-13) but takes two more iterations in its near-singular first step. rj18 runs and fails at t = 1.8 exactly as this repository's C++ FEBio does; its gold standard is from an FEBio version that converges. 58 of 552 models run; 50 of the 55 with a gold standard are identical.
+
 ## [3.14.0] - 2026-12-14
 
 ### Added

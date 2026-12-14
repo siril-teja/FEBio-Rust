@@ -22,8 +22,8 @@
 //! FEBio's stiffness), [`rigid`] (rigid bodies: center of mass, rigid-node kinematics,
 //! fixed, prescribed (4.6b) and loaded dofs). [`forces::internal_forces`] assembles the
 //! nodal internal forces of the solid elements. 4.6c: [`constraints`] (`<Constraints>`:
-//! rigid walls and linear constraint sets). 4.6d: [`connectors`] (rigid joints and
-//! springs between rigid bodies).
+//! rigid walls and linear constraint sets). 4.6d: [`connectors`] (rigid spherical,
+//! revolute, prismatic and cylindrical joints and springs between rigid bodies).
 //!
 //! 4.7: [`contact`]: FEBio's sliding-elastic contact (projection with FEBio's octree
 //! search, gap, auto penalty, two-pass pressures, forces, stiffness, augmented Lagrangian

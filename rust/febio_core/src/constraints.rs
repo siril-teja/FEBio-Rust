@@ -37,13 +37,13 @@ fn laugon(v: &str) -> Result<u8, String> {
 
 /// a parameter value with an optional load curve: (value, lc)
 #[derive(Clone, Debug)]
-struct Param {
-    value: f64,
-    lc: Option<i64>,
+pub(crate) struct Param {
+    pub(crate) value: f64,
+    pub(crate) lc: Option<i64>,
 }
 
 impl Param {
-    fn new(n: &Node) -> Result<Param, String> {
+    pub(crate) fn new(n: &Node) -> Result<Param, String> {
         let lc = match n.attr("lc") {
             None => None,
             Some(s) => Some(s.trim().parse().map_err(|_| format!("bad lc '{s}'"))?),
@@ -51,7 +51,7 @@ impl Param {
         Ok(Param { value: num(n)?, lc })
     }
 
-    fn at(&self, lcs: &LoadCurves, t: f64) -> Result<f64, String> {
+    pub(crate) fn at(&self, lcs: &LoadCurves, t: f64) -> Result<f64, String> {
         Ok(match self.lc {
             None => self.value,
             Some(id) => {
@@ -461,7 +461,7 @@ impl Constraints {
                     out.linear.push(LinearConstraintSet::new(m, c)?)
                 }
                 // 2.5 rigid connectors: read by connectors::from_model
-                ("constraint", "rigid joint" | "rigid spring") => {}
+                ("constraint", ty) if crate::connectors::is_connector(ty) => {}
                 (n, t) => return Err(format!("<Constraints>: <{n} type=\"{t}\"> not supported")),
             }
         }

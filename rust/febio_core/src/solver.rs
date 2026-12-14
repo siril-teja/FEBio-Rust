@@ -128,6 +128,8 @@ pub enum QnMethod {
     Bfgs,
     /// FECore/FEBroydenStrategy.cpp (FEBio's choice for unsymmetric problems)
     Broyden,
+    /// FECore/FEFullNewtonStrategy.cpp: no updates, a reformation every iteration
+    FullNewton,
 }
 
 impl QnMethod {
@@ -135,8 +137,9 @@ impl QnMethod {
         match v.trim().to_ascii_lowercase().as_str() {
             "0" | "bfgs" => Ok(QnMethod::Bfgs),
             "1" | "broyden" => Ok(QnMethod::Broyden),
+            "full newton" => Ok(QnMethod::FullNewton),
             o => Err(format!(
-                "quasi-Newton method '{o}' not supported (BFGS, Broyden)"
+                "quasi-Newton method '{o}' not supported (BFGS, Broyden, full Newton)"
             )),
         }
     }
@@ -242,6 +245,10 @@ impl Control {
                 "qn_method" => {
                     if let Some(t) = k.attr("type") {
                         self.qn = Some(QnMethod::parse(t)?);
+                        // FEFullNewtonStrategy's constructor
+                        if self.qn == Some(QnMethod::FullNewton) {
+                            self.max_ups = 0;
+                        }
                     }
                     for q in &k.children {
                         match q.name.as_str() {
@@ -1194,7 +1201,10 @@ impl<'a> StaticSolver<'a> {
                 return Err("linear constraint on a rigid node is not supported".into());
             }
         }
-        let connectors = crate::connectors::from_model(m, &rigid)?;
+        let mut connectors = crate::connectors::from_model(m, &rigid)?;
+        for c in &mut connectors {
+            c.set_time(&lcs, 0.0)?;
+        }
         // FESolidSolver2: any nonlinear constraint turns augmentations on
         let augment = sliding.iter().any(|c| c.params.laugon)
             || node_facet.iter().any(|c| c.params.laugon)
@@ -1273,7 +1283,10 @@ impl<'a> StaticSolver<'a> {
                     | ("Control", "dtmax")
                     | ("Discrete", "force")
                     | ("Constraints", "offset" | "penalty")
-            ) || (sec == "Boundary" && parent == "rigid_body" && tag == "prescribed");
+            ) || (sec == "Boundary" && parent == "rigid_body" && tag == "prescribed")
+                || (matches!(sec.as_str(), "Rigid" | "Constraints")
+                    && matches!(parent.as_str(), "rigid_connector" | "constraint")
+                    && matches!(tag.as_str(), "translation" | "rotation" | "moment"));
             if !ok {
                 return Err(format!(
                     "<{sec}>: <{parent}><{tag} lc> (load-curve driven parameter) is not supported"
@@ -1709,7 +1722,7 @@ impl<'a> StaticSolver<'a> {
             conv = l.augment(naug, &self.m.nodes, &x) && conv;
         }
         for c in &mut self.connectors {
-            conv = c.augment(&self.rigid) && conv;
+            conv = c.augment(naug, &self.rigid) && conv;
         }
         conv
     }
@@ -2125,7 +2138,18 @@ impl<'a> StaticSolver<'a> {
                     gint[a][i] -= fs[a][i];
                 }
             }
-            self.react = Some(self.reactions(&x, &gint, &fc, &fp));
+            let mut react = self.reactions(&x, &gint, &fc, &fp);
+            // the connectors' forces on their bodies (FERigidConnector::LoadVector)
+            for c in &self.connectors {
+                let fe = c.reaction(&self.rigid);
+                for (k, b) in [c.a, c.b].into_iter().enumerate() {
+                    for i in 0..3 {
+                        react.rigid_force[b][i] -= fe[6 * k + i];
+                        react.rigid_moment[b][i] -= fe[6 * k + 3 + i];
+                    }
+                }
+            }
+            self.react = Some(react);
         }
         self.prof.res_other += t2.elapsed().as_secs_f64();
         if r.iter().any(|v| v.is_nan()) {
@@ -2535,7 +2559,7 @@ impl<'a> StaticSolver<'a> {
         r1: &[f64],
     ) -> Result<bool, StepError> {
         let maxups = self.ctrl.max_ups;
-        if maxups == 0 || self.nups >= maxups - 1 {
+        if self.qn() == QnMethod::FullNewton || maxups == 0 || self.nups >= maxups - 1 {
             return Ok(false);
         }
         if self.qn() == QnMethod::Broyden {
@@ -2751,6 +2775,9 @@ impl<'a> StaticSolver<'a> {
         // UpdateModel and the contact interfaces' PrepStep (friction anchors)
         for w in &mut self.cons.walls {
             w.set_time(&self.lcs, t).map_err(StepError::Linear)?;
+        }
+        for c in &mut self.connectors {
+            c.set_time(&self.lcs, t).map_err(StepError::Linear)?;
         }
         self.update_contact();
         if self.sliding.iter().any(|c| c.friction()) {

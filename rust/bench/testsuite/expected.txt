@@ -43,6 +43,11 @@ ri04
 ri05
 ri06
 ri07
+rj01
+rj06
+rj08
+rj09
+rj15
 tu01
 tu02
 tu03
