@@ -12,6 +12,9 @@
 //! 4.4: [`material`]: neo-Hookean and orthotropic elastic (Cauchy stress and spatial
 //! elasticity tensor), FEBio's formulations.
 //!
+//! 4.4b: uncoupled materials (Mooney-Rivlin, FEBio's volumetric `pressure_model`s); the
+//! solver runs them on FEBio's three-field (mean dilatation) domain where FEBio does.
+//!
 //! 4.5: Holmes-Mow, fiber-exp-pow and solid mixtures with local element axes.
 //!
 //! 4.6: [`loadcurve`] (FEBio point curves), [`spring`] (linear and nonlinear springs of the

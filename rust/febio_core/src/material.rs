@@ -66,6 +66,230 @@ pub trait ElasticMaterial: Send + Sync {
     fn local_cs(&self, _x0: &[[f64; 3]]) -> Mat3 {
         I3
     }
+    /// the deviatoric/volumetric split of an uncoupled material (FEUncoupledMaterial)
+    fn uncoupled(&self) -> Option<&dyn Uncoupled> {
+        None
+    }
+}
+
+/// An uncoupled material (FEBio's FEUncoupledMaterial): sigma = dev part + U'(J) I with
+/// a volumetric energy U(J) of bulk modulus k. On hex8 (and penta6) FEBio solves these with
+/// the three-field element formulation (FE3FieldElasticSolidDomain), which replaces the
+/// pointwise U'(J) by U'(J̄) of the element's mean dilatation.
+pub trait Uncoupled {
+    /// deviatoric Cauchy stress
+    fn dev_stress(&self, f: &Mat3, pt: &Point) -> Mat3;
+    /// deviatoric spatial tangent
+    fn dev_tangent(&self, f: &Mat3, pt: &Point) -> Tens4;
+    /// U'(J) and U''(J)
+    fn uj(&self, j: f64) -> f64;
+    fn ujj(&self, j: f64) -> f64;
+}
+
+/// FEBio's volumetric energies (`pressure_model`): 0 default U = k/2 (ln J)^2,
+/// 1 NIKE3D U = k/4 (J^2 - 2 ln J - 1), 2 Abaqus U = k/2 (J - 1)^2,
+/// 3 Abaqus (GOH) U = k/2 ((J^2 - 1)/2 - ln J)
+#[derive(Clone, Copy, Debug)]
+pub struct Volumetric {
+    pub k: f64,
+    pub model: u8,
+}
+
+impl Volumetric {
+    fn from_tree(t: &Node, kind: &str) -> Result<Volumetric, String> {
+        let k = t
+            .child("k")
+            .and_then(|c| c.value())
+            .ok_or_else(|| format!("material '{kind}': missing parameter k"))?;
+        if k < 0.0 {
+            return Err(format!("material '{kind}': k = {k} must be >= 0"));
+        }
+        let model = match t.child("pressure_model").map(|c| c.text.trim().to_string()) {
+            None => 0,
+            Some(v) => match v.as_str() {
+                "default" | "0" => 0,
+                "NIKE3D" | "1" => 1,
+                "Abaqus" | "2" => 2,
+                "Abaqus (GOH)" | "3" => 3,
+                o => return Err(format!("material '{kind}': unknown pressure_model '{o}'")),
+            },
+        };
+        Ok(Volumetric { k, model })
+    }
+
+    pub fn uj(&self, j: f64) -> f64 {
+        let k = self.k;
+        match self.model {
+            0 => k * j.ln() / j,
+            1 => 0.5 * k * (j - 1.0 / j),
+            2 => k * (j - 1.0),
+            _ => 0.5 * k * (j - 1.0 / j),
+        }
+    }
+
+    pub fn ujj(&self, j: f64) -> f64 {
+        let k = self.k;
+        match self.model {
+            0 => k * (1.0 - j.ln()) / (j * j),
+            1 => 0.5 * k * (1.0 + 1.0 / (j * j)),
+            2 => k,
+            _ => 0.5 * k * (1.0 + 1.0 / (j * j)),
+        }
+    }
+}
+
+/// the coupled stress of an uncoupled material: U'(J) I + dev stress
+/// (FEUncoupledMaterial::Stress)
+fn uncoupled_stress(m: &dyn Uncoupled, f: &Mat3, pt: &Point) -> Mat3 {
+    let p = m.uj(det3(f));
+    let mut s = m.dev_stress(f, pt);
+    for (i, row) in s.iter_mut().enumerate() {
+        row[i] += p;
+    }
+    s
+}
+
+#[allow(clippy::needless_range_loop)]
+/// FEUncoupledMaterial::Tangent: dev tangent + (I⊗I - 2 I4) p + I⊗I U''(J) J
+fn uncoupled_tangent(m: &dyn Uncoupled, f: &Mat3, pt: &Point) -> Tens4 {
+    let j = det3(f);
+    let p = m.uj(j);
+    let mut c = m.dev_tangent(f, pt);
+    pressure_tangent(p, &mut c);
+    let kj = m.ujj(j) * j;
+    for i in 0..3 {
+        for k in 0..3 {
+            c[i][i][k][k] += kj;
+        }
+    }
+    c
+}
+
+/// c += (I⊗I - 2 I4) p, with I4 = dyad4s(I) = (d_ik d_jl + d_il d_jk) / 2
+pub fn pressure_tangent(p: f64, c: &mut Tens4) {
+    for i in 0..3 {
+        for j in 0..3 {
+            for k in 0..3 {
+                for l in 0..3 {
+                    let ixi = I3[i][j] * I3[k][l];
+                    let i4 = 0.5 * (I3[i][k] * I3[j][l] + I3[i][l] * I3[j][k]);
+                    c[i][j][k][l] += (ixi - i4 * 2.0) * p;
+                }
+            }
+        }
+    }
+}
+
+fn dev(t: &Mat3) -> Mat3 {
+    let tr = (t[0][0] + t[1][1] + t[2][2]) / 3.0;
+    let mut d = *t;
+    for (i, row) in d.iter_mut().enumerate() {
+        row[i] -= tr;
+    }
+    d
+}
+
+/// Mooney-Rivlin (FEMooneyRivlin, uncoupled): W = c1 (I1~ - 3) + c2 (I2~ - 3) + U(J)
+#[derive(Clone, Debug)]
+pub struct MooneyRivlin {
+    pub c1: f64,
+    pub c2: f64,
+    pub vol: Volumetric,
+}
+
+impl MooneyRivlin {
+    /// FEElasticMaterialPoint::DevLeftCauchyGreen: J^-2/3 F F^T
+    fn dev_b(f: &Mat3) -> (Mat3, f64) {
+        let j = det3(f);
+        let jm23 = j.powf(-2.0 / 3.0);
+        let mut b = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for k in 0..3 {
+                b[i][k] = jm23 * (f[i][0] * f[k][0] + f[i][1] * f[k][1] + f[i][2] * f[k][2]);
+            }
+        }
+        (b, j)
+    }
+}
+
+impl Uncoupled for MooneyRivlin {
+    fn dev_stress(&self, f: &Mat3, _pt: &Point) -> Mat3 {
+        let (b, j) = Self::dev_b(f);
+        let b2 = mul(&b, &b);
+        let i1 = b[0][0] + b[1][1] + b[2][2];
+        let (w1, w2) = (self.c1, self.c2);
+        let mut t = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for k in 0..3 {
+                t[i][k] = b[i][k] * (w1 + w2 * i1) - b2[i][k] * w2;
+            }
+        }
+        let mut s = dev(&t);
+        for row in s.iter_mut() {
+            for x in row.iter_mut() {
+                *x *= 2.0 / j;
+            }
+        }
+        s
+    }
+
+    fn dev_tangent(&self, f: &Mat3, pt: &Point) -> Tens4 {
+        let (b, j) = Self::dev_b(f);
+        let ji = 1.0 / j;
+        let b2 = mul(&b, &b);
+        let i1 = b[0][0] + b[1][1] + b[2][2];
+        let i2 = 0.5 * (i1 * i1 - (b2[0][0] + b2[1][1] + b2[2][2]));
+        let (w1, w2) = (self.c1, self.c2);
+        let wc = w1 * i1 + 2.0 * w2 * i2;
+        let cwwc = 2.0 * i2 * w2;
+        let devs = self.dev_stress(f, pt);
+        let mut wccxc = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for k in 0..3 {
+                wccxc[i][k] = b[i][k] * (w2 * i1) - b2[i][k] * w2;
+            }
+        }
+        let mut c = [[[[0.0; 3]; 3]; 3]; 3];
+        for i in 0..3 {
+            for jj in 0..3 {
+                for k in 0..3 {
+                    for l in 0..3 {
+                        let ixi = I3[i][jj] * I3[k][l];
+                        let i4 = 0.5 * (I3[i][k] * I3[jj][l] + I3[i][l] * I3[jj][k]);
+                        let bxb = b[i][jj] * b[k][l];
+                        let b4 = 0.5 * (b[i][k] * b[jj][l] + b[i][l] * b[jj][k]);
+                        let wi = wccxc[i][jj] * I3[k][l] + I3[i][jj] * wccxc[k][l];
+                        let si = devs[i][jj] * I3[k][l] + I3[i][jj] * devs[k][l];
+                        let cw = (bxb - b4) * (w2 * 4.0 * ji) - wi * (4.0 / 3.0 * ji)
+                            + ixi * (4.0 / 9.0 * ji * cwwc);
+                        c[i][jj][k][l] =
+                            si * (-2.0 / 3.0) + (i4 - ixi / 3.0) * (4.0 / 3.0 * ji * wc) + cw;
+                    }
+                }
+            }
+        }
+        c
+    }
+
+    fn uj(&self, j: f64) -> f64 {
+        self.vol.uj(j)
+    }
+
+    fn ujj(&self, j: f64) -> f64 {
+        self.vol.ujj(j)
+    }
+}
+
+impl ElasticMaterial for MooneyRivlin {
+    fn stress(&self, f: &Mat3, pt: &Point) -> Mat3 {
+        uncoupled_stress(self, f, pt)
+    }
+    fn tangent(&self, f: &Mat3, pt: &Point) -> Tens4 {
+        uncoupled_tangent(self, f, pt)
+    }
+    fn uncoupled(&self) -> Option<&dyn Uncoupled> {
+        Some(self)
+    }
 }
 
 fn mul(a: &Mat3, b: &Mat3) -> Mat3 {
@@ -778,6 +1002,11 @@ fn from_tree(t: &Node) -> Result<Box<dyn ElasticMaterial>, String> {
         Ok((e, v))
     };
     match kind {
+        "Mooney-Rivlin" => Ok(Box::new(MooneyRivlin {
+            c1: p("c1")?,
+            c2: opt("c2", 0.0),
+            vol: Volumetric::from_tree(t, kind)?,
+        })),
         "neo-Hookean" => {
             let (e, v) = ev(kind)?;
             Ok(Box::new(NeoHookean { e, v }))

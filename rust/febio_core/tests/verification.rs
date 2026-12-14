@@ -284,6 +284,34 @@ fn neo_hookean_piola(f: &M3, e: f64, v: f64) -> M3 {
     mul(&s, &transpose(&inverse(f)))
 }
 
+/// FEBio's Mooney-Rivlin (uncoupled, default pressure model U = k/2 (ln J)^2) first
+/// Piola stress, written independently: with b~ = J^-2/3 F F^T, T = (c1 + c2 I1~) b~ -
+/// c2 b~^2, sigma = 2/J dev(T) + k ln J / J I
+fn mooney_rivlin_piola(f: &M3, c1: f64, c2: f64, k: f64) -> M3 {
+    let j = det(f);
+    let mut b = mul(f, &transpose(f));
+    b = b.map(|r| r.map(|x| x * j.powf(-2.0 / 3.0)));
+    let i1 = b[0][0] + b[1][1] + b[2][2];
+    let b2 = mul(&b, &b);
+    let mut t = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for q in 0..3 {
+            t[i][q] = (c1 + c2 * i1) * b[i][q] - c2 * b2[i][q];
+        }
+    }
+    let tr = (t[0][0] + t[1][1] + t[2][2]) / 3.0;
+    let mut s = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for q in 0..3 {
+            let d = if i == q { 1.0 } else { 0.0 };
+            s[i][q] = 2.0 * (t[i][q] - tr * d) + k * j.ln() * d; // J sigma
+        }
+    }
+    mul(&s, &transpose(&inverse(f)))
+}
+
+const MOONEY_RIVLIN: (f64, f64, f64) = (0.3, 0.05, 20.0);
+
 // ------------------------------------------------------------------ patch tests
 
 /// Patch test: a cube meshed with distorted elements (interior nodes moved off the
@@ -293,7 +321,7 @@ fn neo_hookean_piola(f: &M3, e: f64, v: f64) -> M3 {
 /// interior nodes must land on it to solver tolerance, and the reaction "virial"
 /// sum_j R_j (x) X_j = integral of P over the reference volume = P V0 must match the
 /// closed-form neo-Hookean first Piola stress.
-fn patch_test(kind: &'static str) {
+fn patch_test(kind: &'static str, mooney_rivlin: bool) {
     let n = 3;
     let f: M3 = [[1.2, 0.15, 0.05], [-0.1, 0.95, 0.1], [0.05, 0.0, 1.1]];
     // deterministic interior perturbation, at most 0.25 h
@@ -396,8 +424,18 @@ fn patch_test(kind: &'static str) {
         v
     };
     b.blocks.push((kind, "b".into(), "m".into(), el));
-    b.materials = neo_hookean("m", 1.0, 0.3);
-    b.control = control(4, "");
+    let (c1, c2, k) = MOONEY_RIVLIN;
+    if mooney_rivlin {
+        // uncoupled: hex8 runs the three-field domain by default; tet10 when asked
+        b.materials = format!(
+            "<material id=\"m\" name=\"m\" type=\"Mooney-Rivlin\">\
+             <c1>{c1}</c1><c2>{c2}</c2><k>{k}</k></material>"
+        );
+        b.control = control(4, "") + "<use_three_field_tet>1</use_three_field_tet>";
+    } else {
+        b.materials = neo_hookean("m", 1.0, 0.3);
+        b.control = control(4, "");
+    }
     b.curves = RAMP.into();
     for (a, _) in on_boundary.iter().enumerate().filter(|(_, &on)| on) {
         let x = b.nodes[a];
@@ -418,7 +456,9 @@ fn patch_test(kind: &'static str) {
             err = err.max((s.u[a][c] - (dot(f[c], *x) - x[c])).abs());
         }
     }
-    assert!(err < 1e-10, "{kind}: affine field error {err:e}");
+    // the nearly incompressible Mooney-Rivlin (k / mu = 29) stops at a looser residual
+    let tol = if mooney_rivlin { 5e-9 } else { 1e-10 };
+    assert!(err < tol, "{kind}: affine field error {err:e}");
     // reaction virial against the closed-form first Piola stress (FEBio's reaction is
     // minus the internal force)
     let r = &s.react.as_ref().unwrap().node;
@@ -430,7 +470,11 @@ fn patch_test(kind: &'static str) {
             }
         }
     }
-    let p = neo_hookean_piola(&f, 1.0, 0.3);
+    let p = if mooney_rivlin {
+        mooney_rivlin_piola(&f, c1, c2, k)
+    } else {
+        neo_hookean_piola(&f, 1.0, 0.3)
+    };
     let scale_p = p.iter().flatten().fold(0.0f64, |s, x| s.max(x.abs()));
     let e = (0..9).fold(0.0f64, |e, q| {
         e.max((vir[q / 3][q % 3] - p[q / 3][q % 3]).abs())
@@ -440,17 +484,34 @@ fn patch_test(kind: &'static str) {
 
 #[test]
 fn patch_test_hex8() {
-    patch_test("hex8");
+    patch_test("hex8", false);
 }
 
 #[test]
 fn patch_test_tet4() {
-    patch_test("tet4");
+    patch_test("tet4", false);
 }
 
 #[test]
 fn patch_test_tet10() {
-    patch_test("tet10");
+    patch_test("tet10", false);
+}
+
+/// Mooney-Rivlin patch tests: the affine field has a uniform J, so the three-field
+/// (mean dilatation) hex8 and tet10 domains must reproduce the closed form exactly
+#[test]
+fn patch_test_mooney_rivlin_hex8_three_field() {
+    patch_test("hex8", true);
+}
+
+#[test]
+fn patch_test_mooney_rivlin_tet4() {
+    patch_test("tet4", true);
+}
+
+#[test]
+fn patch_test_mooney_rivlin_tet10_three_field() {
+    patch_test("tet10", true);
 }
 
 // --------------------------------------------- neo-Hookean closed form, follower load

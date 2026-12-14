@@ -12,6 +12,23 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.12.0] - 2026-12-14
+
+### Added
+- **Mooney-Rivlin and the uncoupled-material framework** (ROADMAP 4.4b). A port of FEUncoupledMaterial and FEMooneyRivlin:
+  - Deviatoric stress and tangent of the uncoupled energy W(Ĩ1, Ĩ2), plus FEBio's four volumetric energies (`pressure_model`: default, NIKE3D, Abaqus, Abaqus (GOH)) with bulk modulus `k`.
+  - The material tangent matches a finite-difference Truesdell rate for every pressure model, and reduces to μ = 2(c1 + c2), K = k at small strain.
+- **Three-field (mean dilatation) solid domain** (FE3FieldElasticSolidDomain, static). The pressure is U′(J̄) with J̄ = v/V per element; the stiffness adds the dilatational term U″(J̄)/V ∇N ⊗ ∇N.
+  - Domain selection follows FEBio: uncoupled materials on hex8, penta6 and pyra5 use it by default (`use_three_field_hex`, default on), tet10 when `use_three_field_tet` is on, or any element when `<SolidDomain type="three-field-solid">` is given.
+  - The augmented-Lagrangian incompressibility constraint (`laugon` = 1) is refused.
+  - The element stiffness matches a finite-difference derivative of the internal force on a distorted hex8 with non-uniform J.
+- Verification: Mooney-Rivlin patch tests on distorted hex8 (three-field), tet4 and curved tet10 (three-field) meshes reproduce the affine field, and the reaction virial matches a closed-form Mooney-Rivlin first Piola stress.
+- Test suite: 10 more models run (40 of 552). co02, co04, co31, mi03, mi09, mi26, mi27, mi30, ri07 and tu01 match FEBio's gold standards exactly in steps, iterations, residual evaluations and reformations, with data within 2e-12. They are added to the CI `--check` list: 33 of the 37 models with a gold standard are now identical.
+
+### Fixed
+- Full Newton (`max_ups` = 0) and `reform_augment` = 1 now reform the stiffness after each augmentation, as FEBio does (FENewtonSolver::DoAugmentations). `reform_augment` was previously ignored. co31 (augmented node-on-facet contact, full Newton) went from [24, 197, 274, 144] to FEBio's [24, 185, 257, 185].
+- The total solution vector's rigid-rotation entries now compose each step's rotation with the exponential map, as FEBio's UpdateIncrements does at convergence. They were previously added. This changes only `solution_norm`, not the motion: ri07 went from 2.2e-6 to 2.5e-13 against the gold standard.
+
 ## [3.11.0] - 2026-12-14
 
 ### Added
