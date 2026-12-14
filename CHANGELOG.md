@@ -12,6 +12,13 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.16.0] - 2026-12-14
+
+### Added
+- **Transversely isotropic Mooney-Rivlin and Veronda-Westmann** (ROADMAP 4.4c): ports of FETransIsoMooneyRivlin and FETransIsoVerondaWestmann, uncoupled (three-field on hex8 as in FEBio), with FEBio's FEFiberExpLinearUC fiber: tension-only, exponential (c3, c4) up to `lam_max` and linear (c5) beyond. Stress and tangent are FEBio's; the tangent matches the finite-difference Truesdell rate in both fiber branches. `mat_axis` and `active_contraction` on these materials are refused.
+- **`<MeshData><ElementData type="fiber">`**: per-element fiber directions for a material with `<fiber type="user"/>`, read as FEBioMeshDataSection4::ParseMaterialFibers does (the element set is the domain, vectors normalized). Other mesh data (`mat_axis`, mapped parameters, node and surface data, shell thickness) is refused by name.
+- Test suite: fi10 and fi11 now match FEBio's gold standards exactly in steps, iterations, residual evaluations and reformations, with data within 7e-13, and are added to the CI `--check` list. 60 of 552 models run; 52 of the 57 with a gold standard are identical.
+
 ## [3.15.0] - 2026-12-14
 
 ### Added

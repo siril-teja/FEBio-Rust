@@ -14,6 +14,8 @@
 //!
 //! 4.4b: uncoupled materials (Mooney-Rivlin, FEBio's volumetric `pressure_model`s); the
 //! solver runs them on FEBio's three-field (mean dilatation) domain where FEBio does.
+//! 4.4c: transversely isotropic Mooney-Rivlin and Veronda-Westmann, with fiber directions
+//! per element from `<MeshData><ElementData type="fiber">`.
 //!
 //! 4.5: Holmes-Mow, fiber-exp-pow and solid mixtures with local element axes.
 //!

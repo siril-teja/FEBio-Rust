@@ -23,6 +23,8 @@ co46
 co47
 di01
 di02
+fi10
+fi11
 ma03
 ma11
 mi01

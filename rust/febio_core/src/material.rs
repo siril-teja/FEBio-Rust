@@ -39,6 +39,9 @@ fn voigt_from(e: impl Fn(usize, usize, usize, usize) -> f64) -> Voigt {
 pub struct Point {
     pub q: Mat3,
     pub r0: [f64; 3],
+    /// the element's fiber vector from `<MeshData><ElementData type="fiber">` (unit; zero
+    /// when the element has none)
+    pub a: [f64; 3],
 }
 
 impl Point {
@@ -47,6 +50,7 @@ impl Point {
         Point {
             q: I3,
             r0: [0.0; 3],
+            a: [0.0; 3],
         }
     }
 }
@@ -69,6 +73,11 @@ pub trait ElasticMaterial: Send + Sync {
     /// the deviatoric/volumetric split of an uncoupled material (FEUncoupledMaterial)
     fn uncoupled(&self) -> Option<&dyn Uncoupled> {
         None
+    }
+    /// whether the material's fiber is given per element (`<fiber type="user"/>` with
+    /// `<MeshData><ElementData type="fiber">`)
+    fn element_fibers(&self) -> bool {
+        false
     }
 }
 
@@ -661,6 +670,9 @@ pub enum FiberDir {
         axis: [f64; 3],
         vector: [f64; 3],
     },
+    /// FEMappedValueVec3 ("user" fiber with `<ElementData type="fiber">`): the element's
+    /// vector
+    Map,
 }
 
 /// FEBio vec3d::normalized: v times the reciprocal of its length
@@ -719,9 +731,11 @@ fn quat_rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
 
 impl FiberDir {
     /// the (unit) fiber vector at reference position r0, in local coordinates
-    pub fn eval(&self, r0: &[f64; 3]) -> [f64; 3] {
+    pub fn eval(&self, pt: &Point) -> [f64; 3] {
+        let r0 = &pt.r0;
         match self {
             FiberDir::Fixed(d) => *d,
+            FiberDir::Map => pt.a,
             FiberDir::Cylindrical {
                 center,
                 axis,
@@ -753,7 +767,7 @@ impl FiberExpPow {
     /// (In - lam0^2, N = (F n0) ⊗ (F n0), J)
     fn parts(&self, f: &Mat3, pt: &Point) -> (f64, Mat3, f64) {
         // FEVec3dValuator::unitVector: the generator's vector times 1/|v|
-        let d = normalized(self.dir.eval(&pt.r0));
+        let d = normalized(self.dir.eval(pt));
         let q = &pt.q;
         let mut n0 = [0.0; 3];
         for (r, v) in n0.iter_mut().enumerate() {
@@ -883,6 +897,245 @@ impl ElasticMaterial for FiberExpPow {
     }
 }
 
+/// The isotropic part of a transversely isotropic uncoupled material.
+#[derive(Clone, Copy, Debug)]
+pub enum TransIsoMatrix {
+    /// FETransIsoMooneyRivlin: W = c1 (I1~ - 3) + c2 (I2~ - 3)
+    MooneyRivlin { c1: f64, c2: f64 },
+    /// FETransIsoVerondaWestmann: W = c1 (exp(c2 (I1~ - 3)) - 1) - c1 c2 / 2 (I2~ - 3)
+    VerondaWestmann { c1: f64, c2: f64 },
+}
+
+/// FEBio's transversely isotropic uncoupled materials ("trans iso Mooney-Rivlin", "trans
+/// iso Veronda-Westmann"): the isotropic matrix plus FEFiberExpLinearUC, a tension-only
+/// fiber along a0 = Q fiber with fiber stress c3 (exp(c4 (λ~ - 1)) - 1) up to `lam_max`
+/// and linear (c5) beyond, and the volumetric energy U(J).
+#[derive(Clone, Debug)]
+pub struct TransIso {
+    pub matrix: TransIsoMatrix,
+    pub c3: f64,
+    pub c4: f64,
+    pub c5: f64,
+    pub lam1: f64,
+    pub dir: FiberDir,
+    pub vol: Volumetric,
+}
+
+impl TransIso {
+    /// the deformed unit fiber direction a, λ~ and J
+    fn fiber(&self, f: &Mat3, pt: &Point) -> ([f64; 3], f64, f64) {
+        let d = normalized(self.dir.eval(pt));
+        let q = &pt.q;
+        let mut a0 = [0.0; 3];
+        for (r, v) in a0.iter_mut().enumerate() {
+            *v = q[r][0] * d[0] + q[r][1] * d[1] + q[r][2] * d[2];
+        }
+        let j = det3(f);
+        let mut a = [0.0; 3];
+        for (r, v) in a.iter_mut().enumerate() {
+            *v = f[r][0] * a0[0] + f[r][1] * a0[1] + f[r][2] * a0[2];
+        }
+        let lam = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+        if lam != 0.0 {
+            a = [a[0] / lam, a[1] / lam, a[2] / lam];
+        }
+        (a, lam * j.powf(-1.0 / 3.0), j)
+    }
+
+    /// FEFiberExpLinearUC: (sn, cn) for λ~ >= 1
+    fn fiber_coefs(&self, lamd: f64) -> (f64, f64) {
+        let (c4, c5, lam1) = (self.c4, self.c5, self.lam1);
+        let mut c3 = self.c3;
+        if c3 == 0.0 {
+            c3 = c5 / c4 * (-c4 * (lam1 - 1.0)).exp();
+        }
+        if lamd < lam1 {
+            (
+                c3 * ((c4 * (lamd - 1.0)).exp() - 1.0),
+                c3 * (2.0 + (c4 * (lamd - 1.0)).exp() * (c4 * lamd - 2.0)),
+            )
+        } else {
+            let c6 = c3 * ((c4 * (lam1 - 1.0)).exp() - 1.0) - c5 * lam1;
+            (c5 * lamd + c6, -c5 * lamd - 2.0 * c6)
+        }
+    }
+
+    /// (W1, W2, W11) of the matrix at I1~
+    fn w(&self, i1: f64) -> (f64, f64, f64) {
+        match self.matrix {
+            TransIsoMatrix::MooneyRivlin { c1, c2 } => (c1, c2, 0.0),
+            TransIsoMatrix::VerondaWestmann { c1, c2 } => {
+                let w1 = c1 * c2 * (c2 * (i1 - 3.0)).exp();
+                (w1, -0.5 * c1 * c2, c2 * w1)
+            }
+        }
+    }
+
+    fn vw(&self) -> bool {
+        matches!(self.matrix, TransIsoMatrix::VerondaWestmann { .. })
+    }
+
+    /// the matrix's deviatoric stress
+    fn matrix_dev_stress(&self, f: &Mat3) -> Mat3 {
+        let (b, j) = MooneyRivlin::dev_b(f);
+        let b2 = mul(&b, &b);
+        let i1 = b[0][0] + b[1][1] + b[2][2];
+        let (w1, w2, _) = self.w(i1);
+        let mut t = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for k in 0..3 {
+                t[i][k] = b[i][k] * (w1 + w2 * i1) - b2[i][k] * w2;
+            }
+        }
+        let mut s = dev(&t);
+        for row in s.iter_mut() {
+            for x in row.iter_mut() {
+                *x *= 2.0 / j;
+            }
+        }
+        s
+    }
+
+    /// FEFiberExpLinearUC::DevFiberStress: dev(sn / J a ⊗ a) for λ~ >= 1
+    fn fiber_t(&self, f: &Mat3, pt: &Point) -> Option<([f64; 3], Mat3, f64, f64)> {
+        let (a, lamd, j) = self.fiber(f, pt);
+        if lamd < 1.0 {
+            return None;
+        }
+        let (sn, cn) = self.fiber_coefs(lamd);
+        let mut t = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for k in 0..3 {
+                t[i][k] = a[i] * a[k] * (sn / j);
+            }
+        }
+        Some((a, t, cn, j))
+    }
+}
+
+#[allow(clippy::needless_range_loop)]
+impl Uncoupled for TransIso {
+    fn dev_stress(&self, f: &Mat3, pt: &Point) -> Mat3 {
+        let mut s = self.matrix_dev_stress(f);
+        if let Some((_, t, _, _)) = self.fiber_t(f, pt) {
+            let fs = dev(&t);
+            for i in 0..3 {
+                for k in 0..3 {
+                    s[i][k] += fs[i][k];
+                }
+            }
+        }
+        s
+    }
+
+    fn dev_tangent(&self, f: &Mat3, pt: &Point) -> Tens4 {
+        let (b, j) = MooneyRivlin::dev_b(f);
+        let ji = 1.0 / j;
+        let b2 = mul(&b, &b);
+        let i1 = b[0][0] + b[1][1] + b[2][2];
+        let i2 = 0.5 * (i1 * i1 - (b2[0][0] + b2[1][1] + b2[2][2]));
+        let (w1, w2, w11) = self.w(i1);
+        let vw = self.vw();
+        let wc = w1 * i1 + 2.0 * w2 * i2;
+        let cwwc = if vw {
+            w11 * i1 * i1 + 2.0 * i2 * w2
+        } else {
+            2.0 * i2 * w2
+        };
+        let devs = self.matrix_dev_stress(f);
+        let mut wccxc = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for k in 0..3 {
+                wccxc[i][k] = if vw {
+                    b[i][k] * (i1 * (w11 + w2)) - b2[i][k] * w2
+                } else {
+                    b[i][k] * (w2 * i1) - b2[i][k] * w2
+                };
+            }
+        }
+        let mut c = [[[[0.0; 3]; 3]; 3]; 3];
+        for i in 0..3 {
+            for jj in 0..3 {
+                for k in 0..3 {
+                    for l in 0..3 {
+                        let ixi = I3[i][jj] * I3[k][l];
+                        let i4 = 0.5 * (I3[i][k] * I3[jj][l] + I3[i][l] * I3[jj][k]);
+                        let bxb = b[i][jj] * b[k][l];
+                        let b4 = 0.5 * (b[i][k] * b[jj][l] + b[i][l] * b[jj][k]);
+                        let wi = wccxc[i][jj] * I3[k][l] + I3[i][jj] * wccxc[k][l];
+                        let si = devs[i][jj] * I3[k][l] + I3[i][jj] * devs[k][l];
+                        let cw = if vw {
+                            bxb * ((w11 + w2) * 4.0 * ji)
+                                - b4 * (w2 * 4.0 * ji)
+                                - wi * (4.0 / 3.0 * ji)
+                                + ixi * (4.0 / 9.0 * ji * cwwc)
+                        } else {
+                            (bxb - b4) * (w2 * 4.0 * ji) - wi * (4.0 / 3.0 * ji)
+                                + ixi * (4.0 / 9.0 * ji * cwwc)
+                        };
+                        c[i][jj][k][l] =
+                            si * (-2.0 / 3.0) + (i4 - ixi / 3.0) * (4.0 / 3.0 * ji * wc) + cw;
+                    }
+                }
+            }
+        }
+        // FEFiberExpLinearUC::DevFiberTangent
+        if let Some((a, t, cn, j)) = self.fiber_t(f, pt) {
+            let trt = t[0][0] + t[1][1] + t[2][2];
+            let devt = dev(&t);
+            let cf =
+                |i: usize, jj: usize, k: usize, l: usize| a[i] * a[jj] * a[k] * a[l] * (cn / j);
+            // c : I (contraction of the last pair) and the trace c_iijj
+            let mut ci = [[0.0; 3]; 3];
+            let mut tr = 0.0;
+            for i in 0..3 {
+                for jj in 0..3 {
+                    ci[i][jj] = cf(i, jj, 0, 0) + cf(i, jj, 1, 1) + cf(i, jj, 2, 2);
+                }
+                tr += ci[i][i];
+            }
+            for i in 0..3 {
+                for jj in 0..3 {
+                    for k in 0..3 {
+                        for l in 0..3 {
+                            let ixi = I3[i][jj] * I3[k][l];
+                            let i4 = 0.5 * (I3[i][k] * I3[jj][l] + I3[i][l] * I3[jj][k]);
+                            let dd = ci[i][jj] * I3[k][l] + I3[i][jj] * ci[k][l];
+                            let ti = devt[i][jj] * I3[k][l] + I3[i][jj] * devt[k][l];
+                            c[i][jj][k][l] += cf(i, jj, k, l) - (dd - ixi * (tr / 3.0)) / 3.0
+                                + 2.0 / 3.0 * ((i4 - ixi / 3.0) * trt - ti);
+                        }
+                    }
+                }
+            }
+        }
+        c
+    }
+
+    fn uj(&self, j: f64) -> f64 {
+        self.vol.uj(j)
+    }
+
+    fn ujj(&self, j: f64) -> f64 {
+        self.vol.ujj(j)
+    }
+}
+
+impl ElasticMaterial for TransIso {
+    fn stress(&self, f: &Mat3, pt: &Point) -> Mat3 {
+        uncoupled_stress(self, f, pt)
+    }
+    fn tangent(&self, f: &Mat3, pt: &Point) -> Tens4 {
+        uncoupled_tangent(self, f, pt)
+    }
+    fn uncoupled(&self) -> Option<&dyn Uncoupled> {
+        Some(self)
+    }
+    fn element_fibers(&self) -> bool {
+        matches!(self.dir, FiberDir::Map)
+    }
+}
+
 /// FEBio "local" material axes (FEMat3dLocalElementMap): built from element nodes
 /// n0, n1, n2 (1-based, e.g. 1,2,4).
 #[derive(Clone, Debug)]
@@ -977,6 +1230,59 @@ impl ElasticMaterial for Mixture {
     }
 }
 
+/// a fiber generator (`<fiber type="...">`)
+fn fiber_dir(fib: &Node) -> Result<FiberDir, String> {
+    Ok(match fib.attr("type") {
+        Some("angles") => {
+            // FESphericalAnglesVectorGenerator: angle * PI / 180
+            let th = fib.child("theta").and_then(|c| c.value()).unwrap_or(0.0)
+                * std::f64::consts::PI
+                / 180.0;
+            let ph = fib.child("phi").and_then(|c| c.value()).unwrap_or(90.0)
+                * std::f64::consts::PI
+                / 180.0;
+            FiberDir::Fixed([th.cos() * ph.sin(), th.sin() * ph.sin(), ph.cos()])
+        }
+        Some("vector") => {
+            let v: Vec<f64> = fib
+                .text
+                .split(',')
+                .filter_map(|x| x.trim().parse().ok())
+                .collect();
+            if v.len() != 3 {
+                return Err("fiber vector: expected 3 components".into());
+            }
+            FiberDir::Fixed(unit3([v[0], v[1], v[2]]))
+        }
+        Some("cylindrical") => {
+            let v3 = |n: &str, d: [f64; 3]| -> Result<[f64; 3], String> {
+                match fib.child(n) {
+                    None => Ok(d),
+                    Some(c) => {
+                        let v: Vec<f64> = c
+                            .text
+                            .split(',')
+                            .filter_map(|x| x.trim().parse().ok())
+                            .collect();
+                        if v.len() == 3 {
+                            Ok([v[0], v[1], v[2]])
+                        } else {
+                            Err(format!("cylindrical fiber: bad <{n}>"))
+                        }
+                    }
+                }
+            };
+            FiberDir::Cylindrical {
+                center: v3("center", [0.0; 3])?,
+                axis: v3("axis", [0.0, 0.0, 1.0])?,
+                vector: v3("vector", [1.0, 0.0, 0.0])?,
+            }
+        }
+        Some("user") => FiberDir::Map,
+        o => return Err(format!("fiber type {o:?} is not supported yet")),
+    })
+}
+
 /// Build a material from a `.feb` material definition.
 pub fn from_model(m: &Material) -> Result<Box<dyn ElasticMaterial>, String> {
     from_tree(&m.tree)
@@ -1035,56 +1341,40 @@ fn from_tree(t: &Node) -> Result<Box<dyn ElasticMaterial>, String> {
                 p("v31")?,
             )?))
         }
+        "trans iso Mooney-Rivlin" | "trans iso Veronda-Westmann" => {
+            if t.child("mat_axis").is_some() {
+                return Err(format!("{kind}: mat_axis is not supported yet"));
+            }
+            if t.child("active_contraction").is_some() {
+                return Err(format!("{kind}: active_contraction is not supported"));
+            }
+            let (c1, c2) = (opt("c1", 0.0), opt("c2", 0.0));
+            let matrix = if kind == "trans iso Mooney-Rivlin" {
+                TransIsoMatrix::MooneyRivlin { c1, c2 }
+            } else {
+                TransIsoMatrix::VerondaWestmann { c1, c2 }
+            };
+            let dir = match t.child("fiber") {
+                // FEBio's default fiber generator: "vector" (1, 0, 0)
+                None => FiberDir::Fixed([1.0, 0.0, 0.0]),
+                Some(fib) => fiber_dir(fib)?,
+            };
+            Ok(Box::new(TransIso {
+                matrix,
+                c3: opt("c3", 0.0),
+                c4: opt("c4", 0.0),
+                c5: opt("c5", 0.0),
+                lam1: opt("lam_max", 1.0),
+                dir,
+                vol: Volumetric::from_tree(t, kind)?,
+            }))
+        }
         "fiber-exp-pow" => {
             let fib = t.child("fiber").ok_or("fiber-exp-pow: missing <fiber>")?;
-            let dir = match fib.attr("type") {
-                Some("angles") => {
-                    // FESphericalAnglesVectorGenerator: angle * PI / 180
-                    let th = fib.child("theta").and_then(|c| c.value()).unwrap_or(0.0)
-                        * std::f64::consts::PI
-                        / 180.0;
-                    let ph = fib.child("phi").and_then(|c| c.value()).unwrap_or(90.0)
-                        * std::f64::consts::PI
-                        / 180.0;
-                    FiberDir::Fixed([th.cos() * ph.sin(), th.sin() * ph.sin(), ph.cos()])
-                }
-                Some("vector") => {
-                    let v: Vec<f64> = fib
-                        .text
-                        .split(',')
-                        .filter_map(|x| x.trim().parse().ok())
-                        .collect();
-                    if v.len() != 3 {
-                        return Err("fiber vector: expected 3 components".into());
-                    }
-                    FiberDir::Fixed(unit3([v[0], v[1], v[2]]))
-                }
-                Some("cylindrical") => {
-                    let v3 = |n: &str, d: [f64; 3]| -> Result<[f64; 3], String> {
-                        match fib.child(n) {
-                            None => Ok(d),
-                            Some(c) => {
-                                let v: Vec<f64> = c
-                                    .text
-                                    .split(',')
-                                    .filter_map(|x| x.trim().parse().ok())
-                                    .collect();
-                                if v.len() == 3 {
-                                    Ok([v[0], v[1], v[2]])
-                                } else {
-                                    Err(format!("cylindrical fiber: bad <{n}>"))
-                                }
-                            }
-                        }
-                    };
-                    FiberDir::Cylindrical {
-                        center: v3("center", [0.0; 3])?,
-                        axis: v3("axis", [0.0, 0.0, 1.0])?,
-                        vector: v3("vector", [1.0, 0.0, 0.0])?,
-                    }
-                }
-                o => return Err(format!("fiber type {o:?} is not supported yet")),
-            };
+            let dir = fiber_dir(fib)?;
+            if matches!(dir, FiberDir::Map) {
+                return Err("fiber-exp-pow: user fibers are not supported yet".into());
+            }
             if t.child("mat_axis").is_some() {
                 return Err("fiber-exp-pow: own mat_axis is not supported yet".into());
             }
