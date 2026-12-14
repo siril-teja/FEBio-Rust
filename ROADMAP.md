@@ -92,6 +92,7 @@ Status: ✅ done · 🟡 partly done · 🔄 in progress · ⬜ planned · ➖ c
 | 4.9 | Log and `.xplt` output (FEBio Studio compatible; matches FEBio's files on 13 block models and 49F / 59F L4–L5) | ✅ |
 | 4.10 | Python bindings (PyO3, NumPy arrays): `febio_rs.core`, in-process solves with the GIL released | ✅ |
 | 4.11 | Gate: Finley models match C++ FEBio (all 16: same equations and iterations on every step, QoIs to ≤2.5e-8) | ✅ |
+| 4.12 | Analytical verification, independent of FEBio (`rust/febio_core/tests/verification.rs`): patch tests (hex8, tet4, curved tet10; general finite F; nodes exact to 1e-10, reaction virial = P V₀ to 1e-9), neo-Hookean uniaxial tension under a follower pressure, Lamé thick cylinder (second-order mesh convergence), Hertz line contact (half-width within 1 %, peak pressure within 2.5 %), Coulomb sliding block (F_t/F_n = μ to 1e-5) | ✅ 3.10.1 |
 
 ## Phase 5 — Beyond the C++ baseline
 

@@ -12,6 +12,17 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.10.1] - 2026-12-14
+
+### Added
+- **Analytical verification** (ROADMAP 4.12, OPEN_ITEMS V7): `rust/febio_core/tests/verification.rs` checks the core against closed-form solutions rather than against FEBio. Each model is generated in the test.
+  - Patch tests: distorted hex8, tet4 and curved-edge tet10 meshes, all boundary nodes on u = (F − I)X for a general finite F (J = 1.31). Interior nodes reproduce the affine field to 1e-10; the reaction virial Σ R ⊗ X equals the closed-form neo-Hookean first Piola stress times the volume to 1e-9.
+  - Neo-Hookean uniaxial tension by a follower pressure of 0.3 E (axial stretch 1.31): nodal displacements equal the closed form to 1e-9.
+  - Lamé thick cylinder, plane strain, three meshes: relative errors 1.26 %, 0.30 %, 0.058 % (observed order 2.0 and 2.4).
+  - Hertz line contact (cylinder on a 1000× stiffer flat, a/R = 0.043): half-width from the second moment of the nodal contact forces −0.5 %; peak pressure from the nodal force on the symmetry line +1.2 %; contact force equals the applied load to 6e-5. Integration-point pressures oscillate about the Hertz curve (±25 %), as single-pass point-on-facet contact over-constrains the pressure; only the nodal values are checked.
+  - Coulomb sliding block on a rigid base, μ = 0.3, unregularized: F_t/F_n = 0.2999993 once sliding; no net drag after pressing (2e-8).
+- The suite runs in under 2 s (release).
+
 ## [3.10.0] - 2026-12-13
 
 ### Added
