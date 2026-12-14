@@ -2,6 +2,7 @@
 //! derivative of their generalized forces with respect to the bodies' translations and
 //! (spatial, incremental) rotations, checked by central differences.
 use febio_core::connectors;
+use febio_core::loadcurve::LoadCurves;
 use febio_core::read_str;
 use febio_core::rigid::{Quat, RigidSystem};
 
@@ -54,7 +55,9 @@ fn check(connector: &str) {
     rs.bodies[0].set_rotation(Quat::from_rotation_vector([0.3, -0.2, 0.4]));
     rs.bodies[1].rt = [3.3, 0.4, -0.3];
     rs.bodies[1].set_rotation(Quat::from_rotation_vector([-0.1, 0.5, 0.2]));
-    let c = connectors::from_model(&m, &rs).unwrap().remove(0);
+    let mut c = connectors::from_model(&m, &rs).unwrap().remove(0);
+    c.set_time(&LoadCurves::from_model(&m).unwrap(), 0.0)
+        .unwrap();
     let ke = c.stiffness(&rs);
     let h = 1e-6;
     let perturb = |rs: &RigidSystem, j: usize, d: f64| -> [f64; 12] {
@@ -101,4 +104,39 @@ fn rigid_joint_tangent() {
         r#"<rigid_connector type="rigid joint"><body_a>A</body_a><body_b>B</body_b>
 <laugon>0</laugon><penalty>50</penalty><joint>1.75,0.5,0.5</joint></rigid_connector>"#,
     );
+}
+
+/// FEBio's joint tangents leave out the derivative of an applied joint force or moment
+/// (ea0 Fp, ea0 Mp) with respect to the rotation of body a, so they are exact without them
+fn joint(ty: &str, axis: &str, extra: &str) -> String {
+    format!(
+        r#"<rigid_connector type="rigid {ty} joint"><body_a>A</body_a><body_b>B</body_b>
+<laugon>0</laugon><force_penalty>50</force_penalty><moment_penalty>30</moment_penalty>
+<joint_origin>1.75,0.5,0.5</joint_origin><{axis}>0.2,0.3,1</{axis}><transverse_axis>1,0,0</transverse_axis>{extra}</rigid_connector>"#
+    )
+}
+
+#[test]
+fn rigid_revolute_joint_tangent() {
+    check(&joint("revolute", "rotation_axis", ""));
+}
+
+#[test]
+fn rigid_prismatic_joint_tangent() {
+    check(&joint("prismatic", "translation_axis", ""));
+    check(&joint(
+        "prismatic",
+        "translation_axis",
+        "<prescribed_translation>1</prescribed_translation><translation>0.4</translation>",
+    ));
+}
+
+#[test]
+fn rigid_cylindrical_joint_tangent() {
+    check(&joint("cylindrical", "joint_axis", ""));
+    check(&joint(
+        "cylindrical",
+        "joint_axis",
+        "<prescribed_translation>1</prescribed_translation><translation>0.4</translation>",
+    ));
 }
