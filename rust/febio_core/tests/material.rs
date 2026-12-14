@@ -3,7 +3,7 @@
 use febio_core::element::{det3, Mat3};
 use febio_core::material::{
     ElasticMaterial, FiberDir, FiberExpPow, HolmesMow, LocalAxes, Mixture, MooneyRivlin,
-    NeoHookean, OrthoElastic, Point, Volumetric,
+    NeoHookean, OrthoElastic, Point, TransIso, TransIsoMatrix, Volumetric,
 };
 
 fn ortho() -> OrthoElastic {
@@ -51,8 +51,42 @@ fn annulus() -> Mixture {
     }
 }
 
+/// trans-iso Mooney-Rivlin / Veronda-Westmann, fiber stretched by the test deformation;
+/// lam1 below that stretch exercises the linear branch
+fn ti(vw: bool, lam1: f64, dir: FiberDir) -> TransIso {
+    TransIso {
+        matrix: if vw {
+            TransIsoMatrix::VerondaWestmann { c1: 0.4, c2: 0.6 }
+        } else {
+            TransIsoMatrix::MooneyRivlin { c1: 0.3, c2: 0.05 }
+        },
+        c3: 0.2,
+        c4: 8.0,
+        c5: 3.0,
+        lam1,
+        dir,
+        vol: Volumetric { k: 20.0, model: 0 },
+    }
+}
+
 fn mats() -> Vec<(&'static str, Box<dyn ElasticMaterial>)> {
     vec![
+        (
+            "TI Mooney-Rivlin",
+            Box::new(ti(false, 1.5, FiberDir::Fixed([0.0, 0.0, 1.0]))),
+        ),
+        (
+            "TI Mooney-Rivlin linear",
+            Box::new(ti(false, 1.02, FiberDir::Fixed([0.0, 0.0, 1.0]))),
+        ),
+        (
+            "TI Veronda-Westmann",
+            Box::new(ti(true, 1.5, FiberDir::Fixed([0.0, 0.0, 1.0]))),
+        ),
+        (
+            "TI Veronda-Westmann element fiber",
+            Box::new(ti(true, 1.5, FiberDir::Map)),
+        ),
         ("neo-Hookean", Box::new(NeoHookean { e: 3.4, v: 0.45 })),
         ("orthotropic", Box::new(ortho())),
         (
@@ -95,6 +129,7 @@ fn qrot() -> Point {
     Point {
         q: [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]],
         r0: [1.5, -0.5, 2.0],
+        a: [0.3, 0.2, 0.9],
     }
 }
 
@@ -266,14 +301,20 @@ fn cylindrical_fiber_is_circumferential_and_tilted() {
         axis: [0.0, 0.0, 1.0],
         vector: [0.0, 1.0, 1.0],
     };
-    let v = d.eval(&[2.0, 0.0, 5.0]);
+    let v = d.eval(&Point {
+        r0: [2.0, 0.0, 5.0],
+        ..Point::global()
+    });
     let s = 0.5f64.sqrt();
     assert!(
         (v[0]).abs() < 1e-12 && (v[1] - s).abs() < 1e-12 && (v[2] - s).abs() < 1e-12,
         "{v:?}"
     );
     // on the +y side the tangential part points along -x
-    let v = d.eval(&[0.0, 3.0, -1.0]);
+    let v = d.eval(&Point {
+        r0: [0.0, 3.0, -1.0],
+        ..Point::global()
+    });
     assert!(
         (v[0] + s).abs() < 1e-12 && v[1].abs() < 1e-12 && (v[2] - s).abs() < 1e-12,
         "{v:?}"

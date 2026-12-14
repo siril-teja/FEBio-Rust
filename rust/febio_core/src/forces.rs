@@ -35,7 +35,7 @@ pub fn internal_forces(m: &Model, x: &[[f64; 3]], f: &mut [[f64; 3]]) -> Result<
                         r0[k] += h * x0[a][k];
                     }
                 }
-                let s = mat.stress(&fg, &Point { q, r0 });
+                let s = mat.stress(&fg, &Point { q, r0, a: [0.0; 3] });
                 let (grads, detj) = tr.gradients(&xt, g);
                 let w = detj * tr.weights[g];
                 for (&a, gx) in conn.iter().zip(&grads) {

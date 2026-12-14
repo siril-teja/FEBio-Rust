@@ -83,6 +83,7 @@ Status: ✅ done · 🟡 partly done · 🔄 in progress · ⬜ planned · ➖ c
 | 4.3 | Elements: hex8, tet4, tet10 | ✅ |
 | 4.4 | Materials: neo-Hookean, orthotropic elastic | ✅ |
 | 4.4b | Uncoupled materials (Mooney-Rivlin; FEBio's four `pressure_model` volumetric energies) and the three-field (mean dilatation) solid domain with FEBio's default domain selection | ✅ 3.12.0 |
+| 4.4c | `trans iso Mooney-Rivlin`, `trans iso Veronda-Westmann` (FEFiberExpLinearUC fiber); `<MeshData><ElementData type="fiber">` per-element fiber directions | ✅ 3.16.0 |
 | 4.5 | Materials: Holmes–Mow + fiber-exp-pow mixtures, local axes | ✅ |
 | 4.6 | Rigid bodies, nonlinear springs, pressure loads | ✅ |
 | 4.6c | `<Constraints>`: `rigid_wall` and `linear constraint` (penalty and augmented Lagrangian) | ✅ 3.13.0 |

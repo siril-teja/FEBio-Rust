@@ -492,6 +492,105 @@ struct Block {
     elems: Vec<Elem>,
     /// reference shape-function gradients dH_a/dX of each element, [g * nodes + a]
     g0: Vec<Vec<[f64; 3]>>,
+    /// element fiber vectors (`<MeshData><ElementData type="fiber">`)
+    fiber: Option<Vec<[f64; 3]>>,
+}
+
+impl Block {
+    /// the material point of element e at reference position r0
+    fn point(&self, e: usize, q: &Mat3, r0: [f64; 3]) -> Point {
+        Point {
+            q: *q,
+            r0,
+            a: self.fiber.as_ref().map_or([0.0; 3], |f| f[e]),
+        }
+    }
+}
+
+/// `<MeshData>`: only `<ElementData type="fiber">` is supported
+fn check_mesh_data(m: &Model) -> Result<(), String> {
+    let Some(sec) = m.section("MeshData") else {
+        return Ok(());
+    };
+    for d in &sec.children {
+        if d.name != "ElementData" || d.attr("type") != Some("fiber") {
+            return Err(format!(
+                "<MeshData><{}{}> is not supported (only <ElementData type=\"fiber\">)",
+                d.name,
+                d.attr("type")
+                    .map(|t| format!(" type=\"{t}\""))
+                    .unwrap_or_default()
+            ));
+        }
+        // FEBio looks up the domain of the element set's name
+        let set = d.attr("elem_set").unwrap_or("");
+        let domain = m
+            .section("MeshDomains")
+            .is_some_and(|ds| ds.children.iter().any(|x| x.attr("name") == Some(set)));
+        if !domain {
+            return Err(format!(
+                "<ElementData type=\"fiber\" elem_set=\"{set}\">: no domain of that name"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// FEBioMeshDataSection4::ParseMaterialFibers: the unit fiber vector of each element of
+/// domain `name` (n elements) from `<ElementData type="fiber" elem_set="name">`; the
+/// element set must be the domain
+fn element_fibers(
+    m: &Model,
+    name: Option<&str>,
+    n: usize,
+) -> Result<Option<Vec<[f64; 3]>>, String> {
+    let Some(sec) = m.section("MeshData") else {
+        return Ok(None);
+    };
+    let mut out = None;
+    for d in sec.children_named("ElementData") {
+        let set = d.attr("elem_set").unwrap_or("");
+        if name != Some(set) {
+            continue;
+        }
+        if out.is_some() {
+            return Err(format!(
+                "<ElementData type=\"fiber\" elem_set=\"{set}\"> given twice"
+            ));
+        }
+        // elements without a value keep the map's zero vector
+        let mut v = vec![[0.0; 3]; n];
+        for e in &d.children {
+            if e.name != "e" && e.name != "elem" {
+                return Err(format!("<ElementData>: unexpected <{}>", e.name));
+            }
+            let lid: usize = e
+                .attr("lid")
+                .and_then(|l| l.trim().parse().ok())
+                .filter(|&l| l >= 1 && l <= n)
+                .ok_or_else(|| format!("<ElementData elem_set=\"{set}\">: bad lid"))?;
+            let x: Vec<f64> = e
+                .text
+                .split(',')
+                .map(|t| t.trim().parse::<f64>())
+                .collect::<Result<_, _>>()
+                .map_err(|_| format!("<ElementData elem_set=\"{set}\">: bad value '{}'", e.text))?;
+            if x.len() != 3 {
+                return Err(format!(
+                    "<ElementData elem_set=\"{set}\">: a fiber needs 3 values"
+                ));
+            }
+            // vec3d::unit
+            let l = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
+            v[lid - 1] = if l != 0.0 {
+                [x[0] / l, x[1] / l, x[2] / l]
+            } else {
+                [x[0], x[1], x[2]]
+            };
+        }
+        out = Some(v);
+    }
+    Ok(out)
 }
 
 /// largest number of element nodes the kernels handle on the stack
@@ -810,7 +909,7 @@ fn element_forces(b: &Block, e: usize, x: &[[f64; 3]]) -> Result<Vec<[f64; 3]>, 
         if det3(&f) <= 0.0 {
             return Err(StepError::NegativeJacobian);
         }
-        let s = point_stress(b, &f, &Point { q: *q, r0: r0[g] }, tf);
+        let s = point_stress(b, &f, &b.point(e, q, r0[g]), tf);
         if detj <= 0.0 {
             return Err(StepError::NegativeJacobian);
         }
@@ -842,7 +941,7 @@ fn element_stiffness(b: &Block, e: usize, x: &[[f64; 3]]) -> Vec<f64> {
     let mut grad_n = vec![0.0; if tf.is_some() { m } else { 0 }];
     for g in 0..b.tr.gauss_points() {
         let (f, detj) = kinematics(&b.tr, &b.g0[e], xt, g, &mut gr);
-        let pt = Point { q: *q, r0: r0[g] };
+        let pt = b.point(e, q, r0[g]);
         let (s, dm) = match (tf, b.mat.uncoupled()) {
             (Some((_, ep)), Some(um)) => {
                 let mut c = um.dev_tangent(&f, &pt);
@@ -926,7 +1025,8 @@ impl<'a> StaticSolver<'a> {
                 }
             }
         }
-        for sec in ["Initial", "Step", "MeshData", "MeshAdaptor"] {
+        check_mesh_data(m)?;
+        for sec in ["Initial", "Step", "MeshAdaptor"] {
             if m.section(sec).is_some_and(|s| !s.children.is_empty()) {
                 return Err(format!("<{sec}> is not supported by the solver yet"));
             }
@@ -1055,12 +1155,20 @@ impl<'a> StaticSolver<'a> {
                     .collect()
             });
             block_of[bi] = Some(blocks.len());
+            let fiber = element_fibers(m, b.name.as_deref(), b.len())?;
+            if mat.element_fibers() != fiber.is_some() {
+                return Err(format!(
+                    "domain {}: a \"user\" fiber needs <ElementData type=\"fiber\"> for the domain, and only such a material takes one",
+                    b.name.as_deref().unwrap_or("?")
+                ));
+            }
             blocks.push(Block {
                 tr,
                 mat,
                 v0,
                 elems,
                 g0,
+                fiber,
             });
         }
         let springs = Springs::from_model(m, &lcs)?;
@@ -1980,7 +2088,7 @@ impl<'a> StaticSolver<'a> {
                     let mut j = 0.0;
                     for g in 0..ng {
                         let (f, _) = kinematics(&b.tr, g0, &xt, g, &mut gr);
-                        let sg = point_stress(b, &f, &Point { q: *q, r0: r0[g] }, tf);
+                        let sg = point_stress(b, &f, &b.point(e, q, r0[g]), tf);
                         s[0] += sg[0][0];
                         s[1] += sg[1][1];
                         s[2] += sg[2][2];
@@ -3030,7 +3138,14 @@ impl<'a> StaticSolver<'a> {
                         }
                     }
                     let f = tr.deformation_gradient(&x0, &xt, g);
-                    let sg = mat.stress(&f, &Point { q: qcs, r0 });
+                    let sg = mat.stress(
+                        &f,
+                        &Point {
+                            q: qcs,
+                            r0,
+                            a: [0.0; 3],
+                        },
+                    );
                     for i in 0..3 {
                         for j in 0..3 {
                             s[i][j] += sg[i][j] / ng as f64;
