@@ -36,6 +36,9 @@ SHA = "91b07ac566a3338cd4ce2e934411c4e7f5ea8e41"
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 RTOL = 1e-6  # data value agreement
+# a reference below this is round-off zero (e.g. co11, co12: solution_norm ~ 5e-14), so the
+# difference is taken as absolute
+ZERO = 1e-10
 # models whose counts differ from the gold standard for a known, investigated reason
 NOTES = {
     "co16": "Coulomb stick-slip (mu = 0.99) on one symmetric facet pair: round-off differences grow "
@@ -145,7 +148,7 @@ def compare(r, g):
     data = r["record"] if r.get("record") is not None else r.get("norm")
     try:
         ref, val = float(g[6]), float(data)
-        rel = abs(val - ref) / max(abs(ref), 1e-300) if ref != 0 else abs(val)
+        rel = abs(val - ref) / (abs(ref) if abs(ref) >= ZERO else 1.0)
     except (TypeError, ValueError):
         rel = None
     return stats_ok, rel
@@ -204,7 +207,8 @@ def main():
     w(f"| refused at input (unsupported feature) | {len(blocked)} |\n")
     w("## Models that run\n")
     w("Statistics are `[steps, iters, rhs, refs]`. Data is the relative difference of the "
-      "final data value (`solution_norm` when the model defines no data record).\n")
+      "final data value (`solution_norm` when the model defines no data record); the absolute "
+      f"difference when the gold value is round-off zero (below {ZERO:g}).\n")
     w("| model | febio-rs | FEBio gold | stats | data rel. diff |\n|---|---|---|---|---|")
     for name, ours, ref, ok, rel in rows:
         w(f"| {name} | {ours} | {ref if ref else '—'} | "

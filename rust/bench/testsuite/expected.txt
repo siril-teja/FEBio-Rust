@@ -2,11 +2,14 @@
 # standards: identical step, iteration, residual and reformation counts and final data value
 # within RTOL. run_testsuite.py --check fails if one regresses; add models as coverage grows.
 co07
+co11
+co12
 co15
 co17
 co18
 co19
 co20
+co22
 co32
 co41
 co45
@@ -20,3 +23,4 @@ mi06
 mi16
 mi24
 mi25
+ri03

@@ -12,6 +12,17 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.11.0] - 2026-12-14
+
+### Added
+- **Prescribed rigid motion** (ROADMAP 4.6b): 4.0 `rigid_displacement` (x, y, z) and `rigid_rotation` (Ru, Rv, Rw), and the 2.5 `<rigid_body><prescribed bc lc>` form. It is a port of FERigidPrescribedBC and FERigidSolverNew:
+  - A prescribed rigid dof gets an equation (−eq − 2) with a unit diagonal; its stiffness columns times the step's prescribed increment go to the right-hand side.
+  - The center of mass follows r_t = r_p + (value − U_p). Prescribed rotations set the rotation from the rotation vector of the prescribed values, so the remaining rotation dofs must be fixed (mixing with free ones is refused, as in FEBio). Prescribed overrides fixed.
+  - `relative` is accepted; with one analysis step its offset is zero.
+- Test suite: co11, co12, co22 and ri03 now run and match FEBio's gold standards exactly in steps, iterations, residual evaluations and reformations, with data within 2e-12 (co11, co12: 8e-15 absolute against a round-off-zero gold `solution_norm`). They are added to the CI `--check` list. 30 of 552 models run; 23 of the 27 with a gold standard are identical.
+- `run_testsuite.py` compares data absolutely when the gold value is round-off zero (below 1e-10).
+- Verification test: a block attached only to a rigid plate under prescribed translation and a 1 rad rotation moves rigidly, exact to 1e-10; the 2.5 form gives the same result; mixed prescribed and free rotations are refused.
+
 ## [3.10.1] - 2026-12-14
 
 ### Added

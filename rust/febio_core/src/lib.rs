@@ -17,7 +17,7 @@
 //! 4.6: [`loadcurve`] (FEBio point curves), [`spring`] (linear and nonlinear springs of the
 //! `<Discrete>` section), [`surface`] (surface facets, follower pressure loads with
 //! FEBio's stiffness), [`rigid`] (rigid bodies: center of mass, rigid-node kinematics,
-//! fixed dofs, applied forces and moments). [`forces::internal_forces`] assembles the
+//! fixed, prescribed (4.6b) and loaded dofs). [`forces::internal_forces`] assembles the
 //! nodal internal forces of the solid elements.
 //!
 //! 4.7: [`contact`]: FEBio's sliding-elastic contact (projection with FEBio's octree

@@ -9,6 +9,13 @@
 //! * Six degrees of freedom: translation of the center of mass and rotation (global axes).
 //!   `fixed` removes some; `force` loads them (bc x/y/z: force, Rx/Ry/Rz: moment about
 //!   the global axes, both not following the body).
+//! * Prescribed motion (FERigidDisplacement, FERigidRotation, FERigidSolverNew): 4.0
+//!   `rigid_displacement` (x, y, z) and `rigid_rotation` (Ru, Rv, Rw), 2.5
+//!   `<prescribed bc>`. A prescribed dof gets an equation with a unit diagonal and its
+//!   stiffness columns move to the right-hand side, like a prescribed nodal dof. The center
+//!   of mass follows r_t = r_p + (value - U_p); prescribed rotations set Q from the rotation
+//!   vector of the prescribed values, so the other rotation dofs must be fixed (FEBio's
+//!   "cannot mix prescribed and free components"). Prescribed overrides fixed.
 //! * Forces f_a acting on rigid nodes reduce to the resultant sum f_a and the moment
 //!   sum (x_a - r_t) × f_a about the current center of mass.
 use crate::element::{det3, ElementTraits};
@@ -136,6 +143,12 @@ pub struct RigidBody {
     pub fixed: [bool; 6],
     /// applied loads: (dof 0..6, value, load curve)
     pub loads: Vec<(usize, f64, Option<i64>)>,
+    /// prescribed dofs: (value, load curve)
+    pub presc: [Option<(f64, Option<i64>)>; 6],
+    /// FERigidBody::m_Ut, m_Up: total displacement of the center of mass and, for
+    /// prescribed rotations, the prescribed rotation vector; now and at the step start
+    pub ut: [f64; 6],
+    pub up: [f64; 6],
 }
 
 impl RigidBody {
@@ -178,6 +191,20 @@ impl RigidBody {
     }
 
     /// generalized load (Fx, Fy, Fz, Mx, My, Mz) applied at time t
+    /// FERigidPrescribedBC::Value: the prescribed value of dof j at time t (0 if free)
+    pub fn prescribed(&self, j: usize, lcs: &LoadCurves, t: f64) -> f64 {
+        match self.presc[j] {
+            None => 0.0,
+            Some((v, None)) => v,
+            Some((v, Some(id))) => v * lcs.get(id).map_or(1.0, |c| c.value(t)),
+        }
+    }
+
+    /// all rotation dofs are prescribed or fixed, at least one prescribed (m_bpofr)
+    pub fn prescribed_rotation(&self) -> bool {
+        self.presc[3..].iter().any(|p| p.is_some())
+    }
+
     pub fn applied(&self, lcs: &LoadCurves, t: f64) -> Result<[f64; 6], String> {
         let mut f = [0.0; 6];
         for &(dof, v, lc) in &self.loads {
@@ -258,6 +285,9 @@ impl RigidSystem {
                     euler: [0.0; 3],
                     fixed: [false; 6],
                     loads: Vec::new(),
+                    presc: [None; 6],
+                    ut: [0.0; 6],
+                    up: [0.0; 6],
                 });
             }
         }
@@ -350,6 +380,16 @@ impl RigidSystem {
                             let v = c.value().ok_or("rigid force: not a number")?;
                             self.bodies[b].loads.push((dof, v, lc_of(c)?));
                         }
+                        "prescribed" => {
+                            let v = c.value().ok_or("rigid prescribed: not a number")?;
+                            self.prescribe(
+                                b,
+                                dof,
+                                v,
+                                lc_of(c)?,
+                                c.attr("type") == Some("relative"),
+                            )?;
+                        }
                         o => return Err(format!("rigid_body <{o}> not supported")),
                     }
                 }
@@ -393,10 +433,61 @@ impl RigidSystem {
                         let val = v.value().ok_or("rigid load value: not a number")?;
                         self.bodies[b].loads.push((dof, val, lc_of(v)?));
                     }
+                    ("rigid_bc", "rigid_displacement") | ("rigid_bc", "rigid_rotation") => {
+                        let d = c.child("dof").ok_or("prescribed rigid dof without dof")?;
+                        let dof = match (ty, d.text.trim()) {
+                            ("rigid_displacement", "x" | "0") => 0,
+                            ("rigid_displacement", "y" | "1") => 1,
+                            ("rigid_displacement", "z" | "2") => 2,
+                            ("rigid_rotation", "Ru" | "0") => 3,
+                            ("rigid_rotation", "Rv" | "1") => 4,
+                            ("rigid_rotation", "Rw" | "2") => 5,
+                            (_, o) => return Err(format!("bad {ty} dof '{o}'")),
+                        };
+                        let v = c
+                            .child("value")
+                            .ok_or("prescribed rigid dof without value")?;
+                        let val = v.value().ok_or("prescribed rigid value: not a number")?;
+                        let rel = c.child("relative").is_some_and(|n| n.text.trim() == "1");
+                        self.prescribe(b, dof, val, lc_of(v)?, rel)?;
+                    }
                     (n, t) => return Err(format!("<{n} type=\"{t}\"> not supported")),
                 }
             }
         }
+        // prescribed overrides fixed (FERigidFixedBCNew fixes open dofs only); prescribed
+        // rotations cannot be mixed with free ones (FERigidSolver::PrepStep)
+        for (k, b) in self.bodies.iter_mut().enumerate() {
+            for j in 0..6 {
+                if b.presc[j].is_some() {
+                    b.fixed[j] = false;
+                }
+            }
+            if b.prescribed_rotation() && (3..6).any(|j| b.presc[j].is_none() && !b.fixed[j]) {
+                return Err(format!(
+                    "rigid body {}: rotations cannot mix prescribed and free components",
+                    k + 1
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// a prescribed rigid dof. `relative` offsets the value by the body's displacement when
+    /// the condition activates; with one analysis step that is the reference state, so the
+    /// offset is zero
+    fn prescribe(
+        &mut self,
+        b: usize,
+        dof: usize,
+        v: f64,
+        lc: Option<i64>,
+        _relative: bool,
+    ) -> Result<(), String> {
+        if self.bodies[b].presc[dof].is_some() {
+            return Err(format!("rigid body {}: dof {dof} prescribed twice", b + 1));
+        }
+        self.bodies[b].presc[dof] = Some((v, lc));
         Ok(())
     }
 

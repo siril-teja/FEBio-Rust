@@ -802,3 +802,79 @@ fn sliding_block_coulomb() {
     assert!(fz.abs() > 1e-3);
     assert!((slip.abs() - mu).abs() < 1e-5, "Fx/Fz = {slip}");
 }
+
+// ------------------------------------------------------- prescribed rigid motion
+
+/// A deformable block attached only to a rigid plate whose motion is fully prescribed
+/// (rigid_displacement x, z; rigid_fixed y, Ru, Rv; rigid_rotation Rw = 1 rad): the exact
+/// solution is the same rigid motion for every node, x = r0 + d + R_z(theta) (X - r0)
+/// about the plate's center of mass r0, with no stress. Also: the 2.5 `<prescribed>` form
+/// gives the same result, and prescribed rotations mixed with free ones are refused.
+#[test]
+fn prescribed_rigid_motion_is_exact() {
+    let (dx, dz, th) = (0.2f64, 0.1f64, 1.0f64);
+    let mut b = Feb::default();
+    let (_, el) = b.hex_block([2, 2, 3], |i, j, k| {
+        [i as f64 / 2.0, j as f64 / 2.0, k as f64 / 2.0]
+    });
+    b.blocks
+        .push(("hex8", "soft".into(), "m".into(), el[..8].to_vec()));
+    b.blocks
+        .push(("hex8", "plate".into(), "rb".into(), el[8..].to_vec()));
+    b.materials = neo_hookean("m", 1.0, 0.3)
+        + "<material id=\"rb\" name=\"rb\" type=\"rigid body\"><density>1</density></material>";
+    b.control = control(5, "");
+    b.curves = RAMP.into();
+    let rbc = |ty: &str, dof: &str, v: f64| {
+        format!("<rigid_bc type=\"{ty}\"><rb>rb</rb><dof>{dof}</dof><value lc=\"1\">{v}</value><relative>0</relative></rigid_bc>")
+    };
+    b.extra = format!(
+        "<Rigid>{}{}{}<rigid_bc type=\"rigid_fixed\"><rb>rb</rb><Ry_dof>1</Ry_dof><Ru_dof>1</Ru_dof><Rv_dof>1</Rv_dof></rigid_bc></Rigid>\n",
+        rbc("rigid_displacement", "x", dx),
+        rbc("rigid_displacement", "z", dz),
+        rbc("rigid_rotation", "Rw", th)
+    );
+    let (_, u) = b.solve(2);
+    let r0 = [0.5, 0.5, 1.25];
+    let (c, s) = (th.cos(), th.sin());
+    let exact = |x: V3| {
+        let a = sub(x, r0);
+        [
+            r0[0] + dx + c * a[0] - s * a[1],
+            r0[1] + s * a[0] + c * a[1],
+            r0[2] + dz + a[2],
+        ]
+    };
+    let mut err = 0.0f64;
+    for (a, x) in b.nodes.iter().enumerate() {
+        let e = exact(*x);
+        for k in 0..3 {
+            err = err.max((x[k] + u[a][k] - e[k]).abs());
+        }
+    }
+    assert!(err < 1e-10, "rigid motion error {err:e}");
+    // FEBio 2.5: <Boundary><rigid_body mat><prescribed bc lc>
+    let v25 = b.text().replace(&b.extra, "").replace(
+        "</Boundary>",
+        &format!(
+            "<rigid_body mat=\"rb\"><prescribed bc=\"x\" lc=\"1\">{dx}</prescribed><fixed bc=\"y\"/>\
+             <prescribed bc=\"z\" lc=\"1\">{dz}</prescribed><fixed bc=\"Ru\"/><fixed bc=\"Rv\"/>\
+             <prescribed bc=\"Rw\" lc=\"1\">{th}</prescribed></rigid_body></Boundary>"
+        ),
+    );
+    let m = read_str(&v25).unwrap();
+    let mut s25 = StaticSolver::new(&m, 2).unwrap();
+    s25.solve().unwrap();
+    assert!(s25
+        .u
+        .iter()
+        .flatten()
+        .zip(u.iter().flatten())
+        .all(|(p, q)| (p - q).abs() < 1e-12));
+    // a prescribed rotation with a free rotation dof is refused
+    let mixed = b.text().replace("<Ru_dof>1</Ru_dof>", "");
+    let e = StaticSolver::new(&read_str(&mixed).unwrap(), 1)
+        .err()
+        .unwrap();
+    assert!(e.contains("cannot mix prescribed and free"), "{e}");
+}
