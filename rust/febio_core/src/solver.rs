@@ -35,6 +35,7 @@
 //!   Augmented Lagrangian interfaces are augmented after convergence, as in FEBio's
 //!   `DoAugmentations` (the residual is recomputed and the iterations continue).
 #![allow(clippy::needless_range_loop)]
+use crate::constraints::Constraints;
 use crate::contact::{ContactMatrix, SlidingInterface};
 use crate::element::{det3, inv3, ElementTraits, Mat3};
 use crate::loadcurve::{LoadCurve, LoadCurves};
@@ -588,6 +589,8 @@ pub struct StaticSolver<'a> {
     /// contact interfaces
     pub sliding: Vec<SlidingInterface>,
     pub node_facet: Vec<NodeOnFacet>,
+    /// `<Constraints>`: rigid walls and linear constraint sets
+    pub cons: Constraints,
     /// any augmented Lagrangian interface (FEBio's m_baugment)
     augment: bool,
     /// `<Module type="biphasic">`: FEBio runs FEBiphasicSolver, whose iterations add the
@@ -898,7 +901,7 @@ impl<'a> StaticSolver<'a> {
                 }
             }
         }
-        for sec in ["Constraints", "Initial", "Step", "MeshData", "MeshAdaptor"] {
+        for sec in ["Initial", "Step", "MeshData", "MeshAdaptor"] {
             if m.section(sec).is_some_and(|s| !s.children.is_empty()) {
                 return Err(format!("<{sec}> is not supported by the solver yet"));
             }
@@ -1159,8 +1162,24 @@ impl<'a> StaticSolver<'a> {
             c.init_penalty(m)?;
             c.update(&m.nodes);
         }
-        let augment =
-            sliding.iter().any(|c| c.params.laugon) || node_facet.iter().any(|c| c.params.laugon);
+        let mut cons = Constraints::from_model(m)?;
+        for w in &mut cons.walls {
+            w.set_time(&lcs, 0.0)?;
+            w.update(&m.nodes);
+        }
+        for l in &cons.linear {
+            if l.sets
+                .iter()
+                .flat_map(|(t, _)| t)
+                .any(|&(a, _, _)| rigid.node_body[a].is_some())
+            {
+                return Err("linear constraint on a rigid node is not supported".into());
+            }
+        }
+        // FESolidSolver2: any nonlinear constraint turns augmentations on
+        let augment = sliding.iter().any(|c| c.params.laugon)
+            || node_facet.iter().any(|c| c.params.laugon)
+            || !cons.is_empty();
         let mut s = StaticSolver {
             m,
             ctrl,
@@ -1177,6 +1196,7 @@ impl<'a> StaticSolver<'a> {
             rprev,
             sliding,
             node_facet,
+            cons,
             augment,
             biphasic: m
                 .module
@@ -1226,6 +1246,7 @@ impl<'a> StaticSolver<'a> {
                     | ("Loads", "pressure")
                     | ("Control", "dtmax")
                     | ("Discrete", "force")
+                    | ("Constraints", "offset" | "penalty")
             ) || (sec == "Boundary" && parent == "rigid_body" && tag == "prescribed");
             if !ok {
                 return Err(format!(
@@ -1589,7 +1610,7 @@ impl<'a> StaticSolver<'a> {
 
     /// FEBio's UpdateModel for the contact interfaces: project at the current positions
     fn update_contact(&mut self) {
-        if self.sliding.is_empty() && self.node_facet.is_empty() {
+        if self.sliding.is_empty() && self.node_facet.is_empty() && self.cons.walls.is_empty() {
             return;
         }
         let t0 = Instant::now();
@@ -1599,6 +1620,9 @@ impl<'a> StaticSolver<'a> {
         }
         for c in &mut self.node_facet {
             c.update(&x);
+        }
+        for w in &mut self.cons.walls {
+            w.update(&x);
         }
         self.prof.update_contact += t0.elapsed().as_secs_f64();
     }
@@ -1631,6 +1655,13 @@ impl<'a> StaticSolver<'a> {
         for c in &self.node_facet {
             c.add_forces(&self.m.nodes, x, &mut fc);
         }
+        // nonlinear constraints (FESolidSolver2::NonLinearConstraintForces)
+        for w in &self.cons.walls {
+            w.add_forces(&mut fc);
+        }
+        for l in &self.cons.linear {
+            l.add_forces(&self.m.nodes, x, &mut fc);
+        }
         self.surface_forces = surf;
         fc
     }
@@ -1644,6 +1675,12 @@ impl<'a> StaticSolver<'a> {
         }
         for c in &mut self.node_facet {
             conv = c.augment(naug) && conv;
+        }
+        for w in &mut self.cons.walls {
+            conv = w.augment() && conv;
+        }
+        for l in &mut self.cons.linear {
+            conv = l.augment(naug, &self.m.nodes, &x) && conv;
         }
         conv
     }
@@ -2232,6 +2269,12 @@ impl<'a> StaticSolver<'a> {
         for c in &self.node_facet {
             cms.extend(c.stiffness(&self.m.nodes, &x));
         }
+        for w in &self.cons.walls {
+            cms.extend(w.stiffness());
+        }
+        for l in &self.cons.linear {
+            cms.extend(l.stiffness());
+        }
         let mut grow = false;
         for (nodes, _) in &cms {
             let lm = self.coupled_eqs(nodes);
@@ -2662,7 +2705,11 @@ impl<'a> StaticSolver<'a> {
                 }
             }
         }
-        // PrepStep's UpdateModel, then the contact interfaces' PrepStep (friction anchors)
+        // load-curve driven constraint parameters at the step's time, then PrepStep's
+        // UpdateModel and the contact interfaces' PrepStep (friction anchors)
+        for w in &mut self.cons.walls {
+            w.set_time(&self.lcs, t).map_err(StepError::Linear)?;
+        }
         self.update_contact();
         if self.sliding.iter().any(|c| c.friction()) {
             let x = self.positions();
@@ -3093,6 +3140,9 @@ impl<'a> StaticSolver<'a> {
                 self.rigid.bodies.clone(),
                 self.sliding.clone(),
                 self.node_facet.clone(),
+                // FEBio's shallow restart snapshot restores rigid walls but not the
+                // multipliers of linear constraint sets (serialized only when deep)
+                self.cons.walls.clone(),
             );
             let new_time = self.time + dt;
             self.time = if new_time > tend { tend } else { new_time };
@@ -3159,6 +3209,7 @@ impl<'a> StaticSolver<'a> {
                                 self.rigid.bodies,
                                 self.sliding,
                                 self.node_facet,
+                                self.cons.walls,
                             ) = saved;
                             dt = st.retry(dt);
                             retries += 1;
