@@ -19,8 +19,9 @@
 //!   (CSR) sparse matrix, factorized by the Rust sparse direct solver (febio_rs_solver).
 //!
 //! * Rigid bodies (FEBioMech/FERigidSolver.cpp): six equations per body after the nodal
-//!   ones (fixed dofs have none); rigid nodes have no equations of their own. Forces at
-//!   rigid nodes reduce to the body's force and moment about its center of mass, element
+//!   ones (fixed dofs have none, prescribed ones a unit diagonal); rigid nodes have no
+//!   equations of their own. Forces at rigid nodes reduce to the body's force and moment
+//!   about its center of mass, element
 //!   stiffnesses are transformed with the rigid kinematics (`RigidStiffnessSolid`), and
 //!   rotations are updated with FEBio's Cayley-transform increments.
 //!
@@ -995,13 +996,16 @@ impl<'a> StaticSolver<'a> {
                 }
             }
         }
-        // rigid body equations (FERigidSolver::InitEquations); prescribed rigid dofs are
-        // not supported (RigidSystem refuses them)
+        // rigid body equations (FERigidSolver::InitEquations): open dofs, and prescribed
+        // dofs as -eq - 2
         let mut rlm = Vec::new();
         for b in &rigid.bodies {
             let mut lm = [-1i64; 6];
             for j in 0..6 {
-                if !b.fixed[j] {
+                if b.presc[j].is_some() {
+                    lm[j] = -(neq as i64) - 2;
+                    neq += 1;
+                } else if !b.fixed[j] {
                     lm[j] = neq as i64;
                     neq += 1;
                 }
@@ -1094,7 +1098,7 @@ impl<'a> StaticSolver<'a> {
                     | ("Loads", "pressure")
                     | ("Control", "dtmax")
                     | ("Discrete", "force")
-            );
+            ) || (sec == "Boundary" && parent == "rigid_body" && tag == "prescribed");
             if !ok {
                 return Err(format!(
                     "<{sec}>: <{parent}><{tag} lc> (load-curve driven parameter) is not supported"
@@ -1432,7 +1436,7 @@ impl<'a> StaticSolver<'a> {
     /// FESolidSolver2::UpdateKinematics: nodal dofs from U = ut + ui_step + ui, prescribed
     /// dofs set to their values at time t
     fn update_kinematics(&mut self, ui: &[f64], t: f64) {
-        self.update_rigid_bodies(ui);
+        self.update_rigid_bodies(ui, t);
         for a in 0..self.id.len() {
             for d in 0..3 {
                 let n = self.id[a][d];
@@ -1517,16 +1521,34 @@ impl<'a> StaticSolver<'a> {
     }
 
     /// FERigidSolverNew::UpdateRigidBodies: r_t = r_p + Ui + ui, Q = (q(ui) q(Ui)) Q_p with
-    /// Cayley-transform rotation increments
-    fn update_rigid_bodies(&mut self, ui: &[f64]) {
+    /// Cayley-transform rotation increments; prescribed translations du = value - U_p,
+    /// prescribed rotations Q = q(rotation vector of the values)
+    fn update_rigid_bodies(&mut self, ui: &[f64], t: f64) {
         for (b, lm) in self.rlm.iter().enumerate() {
             let (rp, qp) = self.rprev[b];
             let mut du = [0.0; 3];
             for j in 0..3 {
-                if lm[j] >= 0 {
+                let body = &self.rigid.bodies[b];
+                if body.presc[j].is_some() {
+                    du[j] = body.prescribed(j, &self.lcs, t) - body.up[j];
+                } else if lm[j] >= 0 {
                     let n = lm[j] as usize;
                     du[j] = self.ui_step[n] + ui[n];
                 }
+            }
+            if self.rigid.bodies[b].prescribed_rotation() {
+                let body = &mut self.rigid.bodies[b];
+                body.rt = [rp[0] + du[0], rp[1] + du[1], rp[2] + du[2]];
+                let mut v = [0.0; 3];
+                for j in 0..3 {
+                    v[j] = body.prescribed(3 + j, &self.lcs, t);
+                }
+                body.set_rotation(Quat::from_rotation_vector(v));
+                for j in 0..3 {
+                    body.ut[j] = body.up[j] + du[j];
+                    body.ut[3 + j] = v[j];
+                }
+                continue;
             }
             let (mut v_ui, mut v_i) = ([0.0; 3], [0.0; 3]);
             for j in 0..3 {
@@ -1539,6 +1561,9 @@ impl<'a> StaticSolver<'a> {
             let qdu = cayley(v_i).mul(&cayley(v_ui)).unit();
             let body = &mut self.rigid.bodies[b];
             body.rt = [rp[0] + du[0], rp[1] + du[1], rp[2] + du[2]];
+            for j in 0..3 {
+                body.ut[j] = body.up[j] + du[j];
+            }
             body.set_rotation(qdu.mul(&qp).unit());
         }
     }
@@ -1550,6 +1575,7 @@ impl<'a> StaticSolver<'a> {
         for (a, id) in self.id.iter().enumerate() {
             for d in 0..3 {
                 let n = match self.rigid.node_body[a] {
+                    Some(b) if self.rlm[b][d] < -1 => -self.rlm[b][d] - 2,
                     Some(b) => self.rlm[b][d],
                     None if id[d] < -1 => -id[d] - 2,
                     None => id[d],
@@ -1912,7 +1938,11 @@ impl<'a> StaticSolver<'a> {
         }
         let sym = self.ctrl.symmetric;
         // FEBio's symmetric add keeps the entry with i <= j (stored transposed)
+        // prescribed rigid columns go to the right-hand side (RigidStiffnessSolid)
         let add = |p: &mut Part, i: i64, j: i64, v: f64| {
+            if i >= 0 && j < -1 {
+                Self::fd_sub(p, i as usize, v * ui[(-j - 2) as usize]);
+            }
             if i >= 0 && j >= 0 {
                 if sym {
                     if i > j {
@@ -2164,6 +2194,15 @@ impl<'a> StaticSolver<'a> {
                     }
                 }
                 self.assemble_nodes(&mut whole, f, &ke, ui, &x);
+            }
+        }
+        // unit diagonals of prescribed rigid dofs (FERigidSolver::StiffnessMatrix)
+        for lm in &self.rlm {
+            for &l in lm {
+                if l < -1 {
+                    let i = (-l - 2) as usize;
+                    self.set_at(&mut whole, i, i, 1.0);
+                }
             }
         }
         for (nodes, ke) in &cms {
@@ -2439,6 +2478,17 @@ impl<'a> StaticSolver<'a> {
             let n = -self.id[a][d] - 2;
             if n >= 0 {
                 ui[n as usize] = v - self.u[a][d];
+            }
+        }
+        // prescribed rigid dofs: U_p = U_t, ui = value - U_t (FERigidPrescribedBC::
+        // InitTimeStep)
+        for (b, lm) in self.rlm.iter().enumerate() {
+            let body = &mut self.rigid.bodies[b];
+            body.up = body.ut;
+            for j in 0..6 {
+                if lm[j] < -1 {
+                    ui[(-lm[j] - 2) as usize] = body.prescribed(j, &self.lcs, t) - body.ut[j];
+                }
             }
         }
         // PrepStep's UpdateModel, then the contact interfaces' PrepStep (friction anchors)

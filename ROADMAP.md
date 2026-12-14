@@ -84,6 +84,7 @@ Status: ✅ done · 🟡 partly done · 🔄 in progress · ⬜ planned · ➖ c
 | 4.4 | Materials: neo-Hookean, orthotropic elastic | ✅ |
 | 4.5 | Materials: Holmes–Mow + fiber-exp-pow mixtures, local axes | ✅ |
 | 4.6 | Rigid bodies, nonlinear springs, pressure loads | ✅ |
+| 4.6b | Prescribed rigid motion (4.0 `rigid_displacement`, `rigid_rotation`; 2.5 `<prescribed>`): FEBio's prescribed rigid equations, right-hand-side columns and absolute rotation from the prescribed rotation vector | ✅ 3.11.0 |
 | 4.7 | Sliding-elastic contact | ✅ |
 | 4.8 | `sliding2` contact | ✅ |
 | 4.8b | Node-on-facet contact (`sliding_with_gaps`, used by 49F L1–L5 hybrid) | ✅ |

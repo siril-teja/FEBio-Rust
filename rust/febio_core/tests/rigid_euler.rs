@@ -12,6 +12,9 @@ fn body() -> RigidBody {
         euler: [0.0; 3],
         fixed: [false; 6],
         loads: Vec::new(),
+        presc: [None; 6],
+        ut: [0.0; 6],
+        up: [0.0; 6],
     }
 }
 
