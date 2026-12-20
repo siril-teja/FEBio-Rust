@@ -18,6 +18,8 @@
 //! per element from `<MeshData><ElementData type="fiber">`.
 //!
 //! 4.5: Holmes-Mow, fiber-exp-pow and solid mixtures with local element axes.
+//! 4.5b: `mat_axis` (`vector`, `local`) and per-element axes from
+//! `<MeshData><ElementData type="mat_axis">`; `local` and `spherical` fiber generators.
 //!
 //! 4.6: [`loadcurve`] (FEBio point curves), [`spring`] (linear and nonlinear springs of the
 //! `<Discrete>` section), [`surface`] (surface facets, follower pressure loads with

@@ -85,6 +85,7 @@ Status: ✅ done · 🟡 partly done · 🔄 in progress · ⬜ planned · ➖ c
 | 4.4b | Uncoupled materials (Mooney-Rivlin; FEBio's four `pressure_model` volumetric energies) and the three-field (mean dilatation) solid domain with FEBio's default domain selection | ✅ 3.12.0 |
 | 4.4c | `trans iso Mooney-Rivlin`, `trans iso Veronda-Westmann` (FEFiberExpLinearUC fiber); `<MeshData><ElementData type="fiber">` per-element fiber directions | ✅ 3.16.0 |
 | 4.5 | Materials: Holmes–Mow + fiber-exp-pow mixtures, local axes | ✅ |
+| 4.5b | Material axes: `mat_axis` `vector` / `local` on orthotropic elastic and mixtures, `<ElementData type="mat_axis">`; `local`, `spherical` fiber generators | ✅ 3.17.0 |
 | 4.6 | Rigid bodies, nonlinear springs, pressure loads | ✅ |
 | 4.6c | `<Constraints>`: `rigid_wall` and `linear constraint` (penalty and augmented Lagrangian) | ✅ 3.13.0 |
 | 4.6d | Rigid connectors (`rigid joint`, `rigid spring`), rigid bodies merged through shared nodes, rigid node sets | ✅ 3.14.0 |
