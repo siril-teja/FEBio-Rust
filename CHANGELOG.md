@@ -12,6 +12,19 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.17.0] - 2026-12-20
+
+### Added
+- **Material axes** (ROADMAP 4.5b):
+  - `<mat_axis type="vector">` (FEMat3dVectorMap, with its fallback when `d` is parallel to `a`) and `type="local"` on orthotropic elastic and solid mixtures, the materials that have FEBio's `mat_axis` property, top-level or (vector) inside a mixture, where the mixture's axes compose with the component's as in FEMaterial::GetLocalCS.
+  - **`<MeshData><ElementData type="mat_axis">`**: per-element axes mat3d(a, d) (FEBioMeshDataSection4::ParseMaterialAxes). On a material with the `mat_axis` property they replace its axes; on any other material they rotate the material point (FEMaterialPoint::m_Q), through FEBio's quaternion round trip. Element axes together with the material's own `mat_axis` are refused.
+  - `mat_axis` on trans-iso Mooney-Rivlin, Veronda-Westmann and fiber-exp-pow is refused as FEBio does (invalid tag).
+- **Fiber generators**: `local` (FELocalVectorGenerator, element nodes n0 → n1), `spherical` (FESphericalVectorGenerator), and `vector` given as a `<vector>` parameter as well as text. A `local` or `user` fiber inside a mixture component is refused.
+- Test suite: fi02, fi04–fi09 and ma15 now match FEBio's gold standards exactly in steps, iterations, residual evaluations and reformations, with data within 2e-12, and are added to the CI `--check` list. 68 of 552 models run; 60 of the 65 with a gold standard are identical. Element `mat_axis` data on orthotropic, trans-iso and mixture models, and `local` and `vector` axes on mixtures, give this repository's C++ FEBio's iterations and convergence norms in every step.
+
+### Fixed
+- Fiber directions are normalized once, where the material uses them, by division as FEVec3dValuator::unitVector does; the `vector` generator keeps its raw value. Before, a non-axis fiber could differ by an ulp in length and switch the tension-only fiber at the reference state (fi06 took 31 iterations instead of 30).
+
 ## [3.16.0] - 2026-12-14
 
 ### Added

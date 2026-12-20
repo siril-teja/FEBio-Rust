@@ -507,15 +507,16 @@ impl Block {
     }
 }
 
-/// `<MeshData>`: only `<ElementData type="fiber">` is supported
+/// `<MeshData>`: only `<ElementData type="fiber">` and `type="mat_axis"` are supported
 fn check_mesh_data(m: &Model) -> Result<(), String> {
     let Some(sec) = m.section("MeshData") else {
         return Ok(());
     };
     for d in &sec.children {
-        if d.name != "ElementData" || d.attr("type") != Some("fiber") {
+        let ty = d.attr("type").unwrap_or("");
+        if d.name != "ElementData" || !matches!(ty, "fiber" | "mat_axis") {
             return Err(format!(
-                "<MeshData><{}{}> is not supported (only <ElementData type=\"fiber\">)",
+                "<MeshData><{}{}> is not supported (only <ElementData type=\"fiber\"> and type=\"mat_axis\")",
                 d.name,
                 d.attr("type")
                     .map(|t| format!(" type=\"{t}\""))
@@ -529,7 +530,7 @@ fn check_mesh_data(m: &Model) -> Result<(), String> {
             .is_some_and(|ds| ds.children.iter().any(|x| x.attr("name") == Some(set)));
         if !domain {
             return Err(format!(
-                "<ElementData type=\"fiber\" elem_set=\"{set}\">: no domain of that name"
+                "<ElementData type=\"{ty}\" elem_set=\"{set}\">: no domain of that name"
             ));
         }
     }
@@ -550,7 +551,7 @@ fn element_fibers(
     let mut out = None;
     for d in sec.children_named("ElementData") {
         let set = d.attr("elem_set").unwrap_or("");
-        if name != Some(set) {
+        if name != Some(set) || d.attr("type") != Some("fiber") {
             continue;
         }
         if out.is_some() {
@@ -589,6 +590,49 @@ fn element_fibers(
             };
         }
         out = Some(v);
+    }
+    Ok(out)
+}
+
+/// FEBioMeshDataSection4::ParseMaterialAxes: the axes mat3d(a, d) of each element of
+/// domain `name` (n elements) from `<ElementData type="mat_axis" elem_set="name">`
+fn element_mat_axes(m: &Model, name: Option<&str>, n: usize) -> Result<Option<Vec<Mat3>>, String> {
+    let Some(sec) = m.section("MeshData") else {
+        return Ok(None);
+    };
+    let mut out = None;
+    for d in sec.children_named("ElementData") {
+        let set = d.attr("elem_set").unwrap_or("");
+        if name != Some(set) || d.attr("type") != Some("mat_axis") {
+            continue;
+        }
+        if out.is_some() {
+            return Err(format!(
+                "<ElementData type=\"mat_axis\" elem_set=\"{set}\"> given twice"
+            ));
+        }
+        let mut v: Vec<Option<Mat3>> = vec![None; n];
+        for e in &d.children {
+            if e.name != "e" && e.name != "elem" {
+                return Err(format!("<ElementData>: unexpected <{}>", e.name));
+            }
+            let lid: usize = e
+                .attr("lid")
+                .and_then(|l| l.trim().parse().ok())
+                .filter(|&l| l >= 1 && l <= n)
+                .ok_or_else(|| format!("<ElementData elem_set=\"{set}\">: bad lid"))?;
+            let what = format!("<ElementData type=\"mat_axis\" elem_set=\"{set}\">");
+            let (Some(a), Some(dd)) = (e.child("a"), e.child("d")) else {
+                return Err(format!("{what}: each element needs <a> and <d>"));
+            };
+            v[lid - 1] = Some(crate::material::mat3d_ad(
+                crate::material::vec3_text(a, &what)?,
+                crate::material::vec3_text(dd, &what)?,
+            ));
+        }
+        out = Some(v.into_iter().collect::<Option<Vec<_>>>().ok_or_else(|| {
+            format!("<ElementData type=\"mat_axis\" elem_set=\"{set}\">: every element needs axes")
+        })?);
     }
     Ok(out)
 }
@@ -1115,11 +1159,27 @@ impl<'a> StaticSolver<'a> {
                     b.name.as_deref().unwrap_or("?")
                 ));
             }
+            let axes = element_mat_axes(m, b.name.as_deref(), b.len())?;
+            if axes.is_some() && mat.own_mat_axis() {
+                return Err(format!(
+                    "domain {}: <ElementData type=\"mat_axis\"> with the material's own mat_axis is not supported",
+                    b.name.as_deref().unwrap_or("?")
+                ));
+            }
             let elems: Vec<Elem> = (0..b.len())
                 .map(|e| {
                     let conn = b.element(e).to_vec();
                     let x0: Vec<[f64; 3]> = conn.iter().map(|&a| m.nodes[a]).collect();
-                    let q = mat.local_cs(&x0);
+                    let q = match &axes {
+                        None => mat.local_cs(&x0),
+                        // the material's mat_axis property takes the map
+                        Some(ax) if mat.mat_axis_property() => ax[e],
+                        // otherwise the axes rotate the material point (m_Q)
+                        Some(ax) => crate::material::mul(
+                            &crate::material::quat_round_trip(&ax[e]),
+                            &mat.local_cs(&x0),
+                        ),
+                    };
                     let r0 = (0..tr.gauss_points())
                         .map(|g| {
                             let mut r = [0.0; 3];
@@ -1155,12 +1215,24 @@ impl<'a> StaticSolver<'a> {
                     .collect()
             });
             block_of[bi] = Some(blocks.len());
-            let fiber = element_fibers(m, b.name.as_deref(), b.len())?;
+            let mut fiber = element_fibers(m, b.name.as_deref(), b.len())?;
             if mat.element_fibers() != fiber.is_some() {
                 return Err(format!(
                     "domain {}: a \"user\" fiber needs <ElementData type=\"fiber\"> for the domain, and only such a material takes one",
                     b.name.as_deref().unwrap_or("?")
                 ));
+            }
+            // "local" fibers: the element's vector from its nodes
+            if fiber.is_none() && mat.point_vector() {
+                fiber = Some(
+                    elems
+                        .iter()
+                        .map(|(conn, _, _)| {
+                            let x0: Vec<[f64; 3]> = conn.iter().map(|&a| m.nodes[a]).collect();
+                            mat.local_fiber(&x0).expect("local fiber")
+                        })
+                        .collect(),
+                );
             }
             blocks.push(Block {
                 tr,

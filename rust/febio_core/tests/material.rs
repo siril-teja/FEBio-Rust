@@ -2,8 +2,9 @@
 //! tangent against a finite-difference Truesdell rate of the Kirchhoff stress.
 use febio_core::element::{det3, Mat3};
 use febio_core::material::{
-    ElasticMaterial, FiberDir, FiberExpPow, HolmesMow, LocalAxes, Mixture, MooneyRivlin,
-    NeoHookean, OrthoElastic, Point, TransIso, TransIsoMatrix, Volumetric,
+    mat3d_ad, quat_round_trip, vector_axes, ElasticMaterial, FiberDir, FiberExpPow, HolmesMow,
+    LocalAxes, MatAxis, Mixture, MooneyRivlin, NeoHookean, OrthoElastic, Point, TransIso,
+    TransIsoMatrix, Volumetric,
 };
 
 fn ortho() -> OrthoElastic {
@@ -38,7 +39,7 @@ fn mr(model: u8) -> MooneyRivlin {
 /// a Finley annulus lamella: Holmes-Mow + two +-45 degree fiber-exp-pow families
 fn annulus() -> Mixture {
     Mixture {
-        axes: Some(LocalAxes { n: [1, 2, 4] }),
+        axes: Some(MatAxis::Local(LocalAxes { n: [1, 2, 4] })),
         parts: vec![
             Box::new(HolmesMow {
                 e: 1.0,
@@ -319,4 +320,78 @@ fn cylindrical_fiber_is_circumferential_and_tilted() {
         (v[0] + s).abs() < 1e-12 && v[1].abs() < 1e-12 && (v[2] - s).abs() < 1e-12,
         "{v:?}"
     );
+}
+
+#[allow(clippy::needless_range_loop)]
+fn is_rotation(q: &Mat3) {
+    let qtq = mul(&transpose(q), q);
+    for i in 0..3 {
+        for j in 0..3 {
+            let e = if i == j { 1.0 } else { 0.0 };
+            assert!((qtq[i][j] - e).abs() < 1e-14, "{q:?}");
+        }
+    }
+    assert!((det3(q) - 1.0).abs() < 1e-14);
+}
+
+fn transpose(a: &Mat3) -> Mat3 {
+    let mut t = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            t[i][j] = a[j][i];
+        }
+    }
+    t
+}
+
+#[test]
+fn material_axes_from_vectors() {
+    // FEMat3dVectorMap: e1 along a, e2 in the a-d plane, both orthonormalized
+    let q = vector_axes([2.0, 0.0, 0.0], [1.0, 3.0, 0.0]);
+    is_rotation(&q);
+    assert_eq!([q[0][0], q[1][0], q[2][0]], [1.0, 0.0, 0.0]);
+    assert_eq!([q[0][1], q[1][1], q[2][1]], [0.0, 1.0, 0.0]);
+    // d (anti)parallel to a falls back to (1,0,0), then (0,1,0)
+    let q = vector_axes([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]);
+    is_rotation(&q);
+    assert_eq!([q[0][1], q[1][1], q[2][1]], [0.0, 1.0, 0.0]);
+    // mat3d(a, d) of ElementData mat_axis
+    let q = mat3d_ad([0.3, 0.4, 0.5], [-0.2, 0.9, 0.1]);
+    is_rotation(&q);
+}
+
+#[test]
+fn quaternion_round_trip_keeps_the_rotation() {
+    // both branches of quatd(mat3d): trace >= the diagonal, and a 180-degree-like rotation
+    for (a, d) in [
+        ([0.3, 0.4, 0.5], [-0.2, 0.9, 0.1]),
+        ([-1.0, 0.01, 0.0], [0.0, -1.0, 0.02]),
+        ([0.0, 0.0, 1.0], [0.0, -1.0, 0.0]),
+    ] {
+        let q = mat3d_ad(a, d);
+        let r = quat_round_trip(&q);
+        for i in 0..3 {
+            for j in 0..3 {
+                assert!((r[i][j] - q[i][j]).abs() < 1e-14, "{q:?} {r:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn spherical_and_local_fibers() {
+    // FESphericalVectorGenerator with vector e1: the radial direction from the center
+    let d = FiberDir::Spherical {
+        center: [1.0, 1.0, 1.0],
+        vector: [1.0, 0.0, 0.0],
+    };
+    let v = d.eval(&Point {
+        r0: [1.0, 4.0, 5.0],
+        ..Point::global()
+    });
+    assert!((v[0]).abs() < 1e-15 && (v[1] - 0.6).abs() < 1e-15 && (v[2] - 0.8).abs() < 1e-15);
+    // FELocalVectorGenerator: from element node 1 to node 3
+    let x0 = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [3.0, 4.0, 0.0]];
+    assert_eq!(FiberDir::Local([1, 3]).local(&x0), Some([0.6, 0.8, 0.0]));
+    assert_eq!(FiberDir::Fixed([1.0, 0.0, 0.0]).local(&x0), None);
 }

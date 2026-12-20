@@ -79,6 +79,29 @@ pub trait ElasticMaterial: Send + Sync {
     fn element_fibers(&self) -> bool {
         false
     }
+    /// the element's fiber vector from its reference nodal positions (FELocalVectorGenerator)
+    fn local_fiber(&self, _x0: &[[f64; 3]]) -> Option<[f64; 3]> {
+        None
+    }
+    /// whether the material has FEBio's `mat_axis` property, so that `<ElementData
+    /// type="mat_axis">` replaces its axes (otherwise the element axes rotate the material
+    /// point, FEMaterialPoint::m_Q)
+    fn mat_axis_property(&self) -> bool {
+        false
+    }
+    /// whether the material's own `mat_axis` is defined (ElementData then may not replace it)
+    fn own_mat_axis(&self) -> bool {
+        false
+    }
+    /// whether the material reads the per-element vector `Point::a` (a "user" or "local"
+    /// fiber); a mixture has one such vector per point, so its components may not
+    fn point_vector(&self) -> bool {
+        false
+    }
+    /// whether the material's own axes are element-local (`mat_axis type="local"`)
+    fn local_axes(&self) -> bool {
+        false
+    }
 }
 
 /// An uncoupled material (FEBio's FEUncoupledMaterial): sigma = dev part + U'(J) I with
@@ -301,7 +324,7 @@ impl ElasticMaterial for MooneyRivlin {
     }
 }
 
-fn mul(a: &Mat3, b: &Mat3) -> Mat3 {
+pub(crate) fn mul(a: &Mat3, b: &Mat3) -> Mat3 {
     let mut c = [[0.0; 3]; 3];
     for i in 0..3 {
         for j in 0..3 {
@@ -438,6 +461,8 @@ pub struct OrthoElastic {
     pub lam: [[f64; 3]; 3],
     pub mu: [f64; 3],
     pub axes: Mat3,
+    /// own `mat_axis type="local"` (element axes, through `local_cs`)
+    pub local: Option<LocalAxes>,
 }
 
 impl OrthoElastic {
@@ -470,7 +495,12 @@ impl OrthoElastic {
         for i in 0..3 {
             lam[i][i] = k[i][i] - 2.0 * mu[i];
         }
-        Ok(OrthoElastic { lam, mu, axes: I3 })
+        Ok(OrthoElastic {
+            lam,
+            mu,
+            axes: I3,
+            local: None,
+        })
     }
 
     /// K_i, A_i (current texture tensors) for deformation gradient F
@@ -557,6 +587,18 @@ impl ElasticMaterial for OrthoElastic {
             *x /= j;
         }
         c
+    }
+    fn local_cs(&self, x0: &[[f64; 3]]) -> Mat3 {
+        self.local.as_ref().map_or(I3, |a| a.eval(x0))
+    }
+    fn mat_axis_property(&self) -> bool {
+        true
+    }
+    fn own_mat_axis(&self) -> bool {
+        self.local.is_some() || self.axes != I3
+    }
+    fn local_axes(&self) -> bool {
+        self.local.is_some()
     }
 }
 
@@ -661,7 +703,7 @@ impl ElasticMaterial for HolmesMow {
 /// Fiber direction in the material's local coordinate system (FEBio fiber generators).
 #[derive(Clone, Debug)]
 pub enum FiberDir {
-    /// a fixed unit vector ("vector", "angles")
+    /// a fixed vector ("vector", "angles"; normalized where it is used)
     Fixed([f64; 3]),
     /// FECylindricalVectorGenerator: `vector` rotated into the plane through the point
     /// and the axis (depends on the point's reference position)
@@ -673,13 +715,12 @@ pub enum FiberDir {
     /// FEMappedValueVec3 ("user" fiber with `<ElementData type="fiber">`): the element's
     /// vector
     Map,
-}
-
-/// FEBio vec3d::normalized: v times the reciprocal of its length
-fn normalized(v: [f64; 3]) -> [f64; 3] {
-    let d = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    let d = if d == 0.0 { 1.0 } else { 1.0 / d };
-    [v[0] * d, v[1] * d, v[2] * d]
+    /// FELocalVectorGenerator: from element node n[0] to n[1] (1-based), the element's
+    /// vector computed by [`ElasticMaterial::local_fiber`]
+    Local([usize; 2]),
+    /// FESphericalVectorGenerator: the unit `vector` rotated by the rotation taking e1 to
+    /// the direction from `center` to the point
+    Spherical { center: [f64; 3], vector: [f64; 3] },
 }
 
 fn unit3(v: [f64; 3]) -> [f64; 3] {
@@ -730,12 +771,27 @@ fn quat_rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
 }
 
 impl FiberDir {
+    /// FELocalVectorGenerator: unit vector from node n0 to node n1
+    pub fn local(&self, x0: &[[f64; 3]]) -> Option<[f64; 3]> {
+        match self {
+            FiberDir::Local([n0, n1]) => {
+                let (r0, r1) = (x0[n0 - 1], x0[n1 - 1]);
+                Some(unit3([r1[0] - r0[0], r1[1] - r0[1], r1[2] - r0[2]]))
+            }
+            _ => None,
+        }
+    }
+
     /// the (unit) fiber vector at reference position r0, in local coordinates
     pub fn eval(&self, pt: &Point) -> [f64; 3] {
         let r0 = &pt.r0;
         match self {
             FiberDir::Fixed(d) => *d,
-            FiberDir::Map => pt.a,
+            FiberDir::Map | FiberDir::Local(_) => pt.a,
+            FiberDir::Spherical { center, vector } => {
+                let a = unit3([r0[0] - center[0], r0[1] - center[1], r0[2] - center[2]]);
+                quat_rotate(quat_between([1.0, 0.0, 0.0], a), *vector)
+            }
             FiberDir::Cylindrical {
                 center,
                 axis,
@@ -767,7 +823,7 @@ impl FiberExpPow {
     /// (In - lam0^2, N = (F n0) ⊗ (F n0), J)
     fn parts(&self, f: &Mat3, pt: &Point) -> (f64, Mat3, f64) {
         // FEVec3dValuator::unitVector: the generator's vector times 1/|v|
-        let d = normalized(self.dir.eval(pt));
+        let d = unit3(self.dir.eval(pt));
         let q = &pt.q;
         let mut n0 = [0.0; 3];
         for (r, v) in n0.iter_mut().enumerate() {
@@ -895,6 +951,12 @@ impl ElasticMaterial for FiberExpPow {
         }
         c
     }
+    fn local_fiber(&self, x0: &[[f64; 3]]) -> Option<[f64; 3]> {
+        self.dir.local(x0)
+    }
+    fn point_vector(&self) -> bool {
+        matches!(self.dir, FiberDir::Map | FiberDir::Local(_))
+    }
 }
 
 /// The isotropic part of a transversely isotropic uncoupled material.
@@ -924,7 +986,7 @@ pub struct TransIso {
 impl TransIso {
     /// the deformed unit fiber direction a, λ~ and J
     fn fiber(&self, f: &Mat3, pt: &Point) -> ([f64; 3], f64, f64) {
-        let d = normalized(self.dir.eval(pt));
+        let d = unit3(self.dir.eval(pt));
         let q = &pt.q;
         let mut a0 = [0.0; 3];
         for (r, v) in a0.iter_mut().enumerate() {
@@ -1134,6 +1196,12 @@ impl ElasticMaterial for TransIso {
     fn element_fibers(&self) -> bool {
         matches!(self.dir, FiberDir::Map)
     }
+    fn local_fiber(&self, x0: &[[f64; 3]]) -> Option<[f64; 3]> {
+        self.dir.local(x0)
+    }
+    fn point_vector(&self) -> bool {
+        matches!(self.dir, FiberDir::Map | FiberDir::Local(_))
+    }
 }
 
 /// FEBio "local" material axes (FEMat3dLocalElementMap): built from element nodes
@@ -1174,7 +1242,7 @@ impl LocalAxes {
 /// FEBio "solid mixture" (FEElasticMixture): sum of the component stresses and tangents,
 /// with the mixture's material axes passed to the components.
 pub struct Mixture {
-    pub axes: Option<LocalAxes>,
+    pub axes: Option<MatAxis>,
     pub parts: Vec<Box<dyn ElasticMaterial>>,
 }
 
@@ -1226,7 +1294,156 @@ impl ElasticMaterial for Mixture {
         (s, d)
     }
     fn local_cs(&self, x0: &[[f64; 3]]) -> Mat3 {
-        self.axes.as_ref().map(|a| a.eval(x0)).unwrap_or(I3)
+        self.axes.as_ref().map_or(I3, |a| a.eval(x0))
+    }
+    fn mat_axis_property(&self) -> bool {
+        true
+    }
+    fn own_mat_axis(&self) -> bool {
+        self.axes.is_some()
+    }
+    fn local_axes(&self) -> bool {
+        matches!(self.axes, Some(MatAxis::Local(_)))
+    }
+}
+
+/// a material's `mat_axis`
+#[derive(Clone, Debug)]
+pub enum MatAxis {
+    /// FEMat3dLocalElementMap ("local")
+    Local(LocalAxes),
+    /// FEMat3dVectorMap ("vector")
+    Vector(Mat3),
+}
+
+impl MatAxis {
+    pub fn eval(&self, x0: &[[f64; 3]]) -> Mat3 {
+        match self {
+            MatAxis::Local(a) => a.eval(x0),
+            MatAxis::Vector(q) => *q,
+        }
+    }
+}
+
+/// three comma-separated components
+pub fn vec3_text(n: &Node, what: &str) -> Result<[f64; 3], String> {
+    let v: Vec<f64> = n
+        .text
+        .split(',')
+        .map(|x| x.trim().parse::<f64>())
+        .collect::<Result<_, _>>()
+        .map_err(|_| format!("{what}: bad vector '{}'", n.text.trim()))?;
+    if v.len() != 3 {
+        return Err(format!("{what}: expected 3 components"));
+    }
+    Ok([v[0], v[1], v[2]])
+}
+
+fn axes_from(e1: [f64; 3], e2: [f64; 3], e3: [f64; 3]) -> Mat3 {
+    [
+        [e1[0], e2[0], e3[0]],
+        [e1[1], e2[1], e3[1]],
+        [e1[2], e2[2], e3[2]],
+    ]
+}
+
+/// FEMat3dVectorMap::Init + operator(): orthonormal axes from a and d
+pub fn vector_axes(a: [f64; 3], d: [f64; 3]) -> Mat3 {
+    let a = unit3(a);
+    let mut d = unit3(d);
+    if dot3(a, d).abs() > 0.999 {
+        d = [1.0, 0.0, 0.0];
+        if dot3(a, d).abs() > 0.999 {
+            d = [0.0, 1.0, 0.0];
+        }
+    }
+    let c = cross3(a, d);
+    let b = cross3(c, a);
+    axes_from(unit3(a), unit3(b), unit3(c))
+}
+
+/// FEBio mat3d(vec3d a, vec3d d): e1 = a, e3 = a x d, e2 = e3 x e1, each normalized
+pub fn mat3d_ad(a: [f64; 3], d: [f64; 3]) -> Mat3 {
+    let e3 = cross3(a, d);
+    let e2 = cross3(e3, a);
+    axes_from(unit3(a), unit3(e2), unit3(e3))
+}
+
+/// FEBio quatd(const mat3d&) then quatd::RotationMatrix: a rotation as it goes through
+/// FEMaterialPoint::m_Q
+pub fn quat_round_trip(m: &Mat3) -> Mat3 {
+    let tr = m[0][0] + m[1][1] + m[2][2];
+    let (w, x, y, z);
+    if tr >= m[0][0] && tr >= m[1][1] && tr >= m[2][2] {
+        w = 0.5 * (1.0 + tr).sqrt();
+        x = 0.25 * (m[2][1] - m[1][2]) / w;
+        y = 0.25 * (m[0][2] - m[2][0]) / w;
+        z = 0.25 * (m[1][0] - m[0][1]) / w;
+    } else {
+        let mut i = 0;
+        if m[1][1] > m[0][0] {
+            i = 1;
+        }
+        if m[2][2] > m[i][i] {
+            i = 2;
+        }
+        let j = (i + 1) % 3;
+        let k = (j + 1) % 3;
+        let mut q = [0.0; 3];
+        q[i] = (0.5 * m[i][i] + 0.25 * (1.0 - tr)).sqrt();
+        w = 0.25 * (m[k][j] - m[j][k]) / q[i];
+        q[j] = 0.25 * (m[j][i] + m[i][j]) / q[i];
+        q[k] = 0.25 * (m[k][i] + m[i][k]) / q[i];
+        (x, y, z) = (q[0], q[1], q[2]);
+    }
+    [
+        [
+            w * w + x * x - y * y - z * z,
+            2.0 * (x * y - w * z),
+            2.0 * (x * z + w * y),
+        ],
+        [
+            2.0 * (x * y + w * z),
+            w * w - x * x + y * y - z * z,
+            2.0 * (y * z - w * x),
+        ],
+        [
+            2.0 * (x * z - w * y),
+            2.0 * (y * z + w * x),
+            w * w - x * x - y * y + z * z,
+        ],
+    ]
+}
+
+/// a `<mat_axis>` definition ("local" or "vector")
+fn mat_axis(t: &Node) -> Result<Option<MatAxis>, String> {
+    let Some(a) = t.child("mat_axis") else {
+        return Ok(None);
+    };
+    match a.attr("type") {
+        Some("local") => {
+            let n: Vec<usize> = a
+                .text
+                .split(',')
+                .filter_map(|x| x.trim().parse().ok())
+                .collect();
+            let mut n3 = [1, 2, 4];
+            if n.len() == 3 && n.iter().any(|&x| x > 0) {
+                n3 = [n[0], n[1], if n[2] > 0 { n[2] } else { n[1] }];
+            }
+            Ok(Some(MatAxis::Local(LocalAxes { n: n3 })))
+        }
+        Some("vector") => {
+            let v = |n: &str, d: [f64; 3]| match a.child(n) {
+                None => Ok(d),
+                Some(c) => vec3_text(c, "mat_axis"),
+            };
+            Ok(Some(MatAxis::Vector(vector_axes(
+                v("a", [1.0, 0.0, 0.0])?,
+                v("d", [0.0, 1.0, 0.0])?,
+            ))))
+        }
+        o => Err(format!("mat_axis type {o:?} is not supported yet")),
     }
 }
 
@@ -1244,16 +1461,45 @@ fn fiber_dir(fib: &Node) -> Result<FiberDir, String> {
             FiberDir::Fixed([th.cos() * ph.sin(), th.sin() * ph.sin(), ph.cos()])
         }
         Some("vector") => {
-            let v: Vec<f64> = fib
-                .text
-                .split(',')
-                .filter_map(|x| x.trim().parse().ok())
-                .collect();
-            if v.len() != 3 {
-                return Err("fiber vector: expected 3 components".into());
-            }
-            FiberDir::Fixed(unit3([v[0], v[1], v[2]]))
+            // the value as text or as a <vector> parameter
+            let v = match fib.child("vector") {
+                Some(c) => vec3_text(c, "fiber vector")?,
+                None => vec3_text(fib, "fiber vector")?,
+            };
+            // FEConstValueVec3 keeps the raw value; the material normalizes it once
+            FiberDir::Fixed(v)
         }
+        Some("local") => {
+            let n: Vec<usize> = fib
+                .child("local")
+                .map_or("0,0", |c| c.text.as_str())
+                .split(',')
+                .map(|x| x.trim().parse::<usize>())
+                .collect::<Result<_, _>>()
+                .map_err(|_| "local fiber: bad <local>".to_string())?;
+            if n.len() != 2 {
+                return Err("local fiber: <local> needs 2 node numbers".into());
+            }
+            // FELocalVectorGenerator::Init: nodes 1, 2 when both are zero
+            if n[0] == 0 && n[1] == 0 {
+                FiberDir::Local([1, 2])
+            } else if n[0] == 0 || n[1] == 0 {
+                return Err("local fiber: invalid node numbers".into());
+            } else {
+                FiberDir::Local([n[0], n[1]])
+            }
+        }
+        Some("spherical") => {
+            let v = |n: &str, d: [f64; 3]| match fib.child(n) {
+                None => Ok(d),
+                Some(c) => vec3_text(c, "spherical fiber"),
+            };
+            FiberDir::Spherical {
+                center: v("center", [0.0; 3])?,
+                vector: unit3(v("vector", [1.0, 0.0, 0.0])?),
+            }
+        }
+
         Some("cylindrical") => {
             let v3 = |n: &str, d: [f64; 3]| -> Result<[f64; 3], String> {
                 match fib.child(n) {
@@ -1326,10 +1572,7 @@ fn from_tree(t: &Node) -> Result<Box<dyn ElasticMaterial>, String> {
             Ok(Box::new(HolmesMow { e, v, beta }))
         }
         "orthotropic elastic" => {
-            if t.child("mat_axis").is_some() {
-                return Err("orthotropic elastic: mat_axis is not supported yet".into());
-            }
-            Ok(Box::new(OrthoElastic::new(
+            let mut o = OrthoElastic::new(
                 p("E1")?,
                 p("E2")?,
                 p("E3")?,
@@ -1339,11 +1582,18 @@ fn from_tree(t: &Node) -> Result<Box<dyn ElasticMaterial>, String> {
                 p("v12")?,
                 p("v23")?,
                 p("v31")?,
-            )?))
+            )?;
+            match mat_axis(t)? {
+                None => {}
+                Some(MatAxis::Vector(q)) => o.axes = q,
+                Some(MatAxis::Local(a)) => o.local = Some(a),
+            }
+            Ok(Box::new(o))
         }
         "trans iso Mooney-Rivlin" | "trans iso Veronda-Westmann" => {
             if t.child("mat_axis").is_some() {
-                return Err(format!("{kind}: mat_axis is not supported yet"));
+                // FETransIsoMooneyRivlin has no mat_axis property
+                return Err(format!("{kind}: invalid tag <mat_axis>"));
             }
             if t.child("active_contraction").is_some() {
                 return Err(format!("{kind}: active_contraction is not supported"));
@@ -1376,7 +1626,7 @@ fn from_tree(t: &Node) -> Result<Box<dyn ElasticMaterial>, String> {
                 return Err("fiber-exp-pow: user fibers are not supported yet".into());
             }
             if t.child("mat_axis").is_some() {
-                return Err("fiber-exp-pow: own mat_axis is not supported yet".into());
+                return Err("fiber-exp-pow: invalid tag <mat_axis>".into());
             }
             Ok(Box::new(FiberExpPow {
                 alpha: opt("alpha", 0.0),
@@ -1388,31 +1638,22 @@ fn from_tree(t: &Node) -> Result<Box<dyn ElasticMaterial>, String> {
             }))
         }
         "solid mixture" => {
-            let axes = match t.child("mat_axis") {
-                None => None,
-                Some(a) if a.attr("type") == Some("local") => {
-                    let n: Vec<usize> = a
-                        .text
-                        .split(',')
-                        .filter_map(|x| x.trim().parse().ok())
-                        .collect();
-                    let mut n3 = [1, 2, 4];
-                    if n.len() == 3 && n.iter().any(|&x| x > 0) {
-                        n3 = [n[0], n[1], if n[2] > 0 { n[2] } else { n[1] }];
-                    }
-                    Some(LocalAxes { n: n3 })
-                }
-                Some(a) => {
-                    return Err(format!(
-                        "mat_axis type {:?} is not supported yet",
-                        a.attr("type")
-                    ))
-                }
-            };
+            let axes = mat_axis(t)?;
             let parts = t
                 .children_named("solid")
                 .map(from_tree)
                 .collect::<Result<Vec<_>, _>>()?;
+            if parts.iter().any(|p| p.point_vector()) {
+                return Err(
+                    "solid mixture: \"user\" or \"local\" fibers in a component are not supported yet"
+                        .into(),
+                );
+            }
+            if parts.iter().any(|p| p.local_axes()) {
+                return Err(
+                    "solid mixture: a component's local mat_axis is not supported yet".into(),
+                );
+            }
             Ok(Box::new(Mixture { axes, parts }))
         }
         k => Err(format!("material type '{k}' is not supported yet")),
