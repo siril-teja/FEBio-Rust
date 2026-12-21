@@ -1099,6 +1099,8 @@ impl<'a> StaticSolver<'a> {
                             | "sliding2"
                             | "sliding_with_gaps"
                             | "sliding-node-on-facet"
+                            | "sliding-facet-on-facet"
+                            | "facet-to-facet sliding"
                     );
                 if !ok {
                     return Err(format!("<{} type=\"{ty}\"> not supported", c.name));

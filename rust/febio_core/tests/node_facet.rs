@@ -366,3 +366,87 @@ fn friction_slip_force_is_mu_times_normal_force() {
         assert!((fp[i] - fpn * n[i]).abs() < 1e-14);
     }
 }
+
+/// facet-on-facet (FEFacet2FacetSliding): integration-point gaps, total force = pressure
+/// times area, and the stiffness (with the curvature terms) against finite differences
+#[test]
+fn facet_on_facet_forces_and_stiffness() {
+    let x: Vec<[f64; 3]> = vec![
+        [0.0, 0.0, -0.03],
+        [0.0, 1.0, -0.03],
+        [1.0, 0.1, -0.03],
+        [-0.3, -0.2, 0.0],
+        [1.6, -0.3, 0.02],
+        [-0.25, 1.6, -0.01],
+    ]
+    .into_iter()
+    .map(rot)
+    .collect();
+    let p = NodeSurface::new("p", &[(ElemType::Tri3, vec![0, 1, 2])]).unwrap();
+    let s = NodeSurface::new("s", &[(ElemType::Tri3, vec![3, 4, 5])]).unwrap();
+    let params = NodeFacetParams {
+        penalty: 2.0,
+        mu: 0.3,
+        epsf: 1.0,
+        ..Default::default()
+    };
+    let c0 = NodeOnFacet::facet_on_facet("f", params, p, s).unwrap();
+    assert!(c0.f2f && !c0.params.friction());
+    let mut c = c0.clone();
+    c.update(&x);
+    assert_eq!(c.primary.pts[0].len(), 3);
+    assert!(c.primary.pts[0]
+        .iter()
+        .all(|d| d.pme == Some(0) && d.gap > 0.0));
+    // a flat secondary facet: the forces on both surfaces balance
+    let mut f = vec![[0.0; 3]; 6];
+    c.add_forces(&x, &x, &mut f);
+    for i in 0..3 {
+        let tot: f64 = (0..6).map(|a| f[a][i]).sum();
+        assert!(tot.abs() < 1e-12);
+    }
+    let sf = c.surface_forces(&x, &x);
+    for i in 0..3 {
+        assert!(close(sf[0][i], (0..3).map(|a| f[a][i]).sum(), 1e-12));
+        assert!(close(sf[1][i], (3..6).map(|a| f[a][i]).sum(), 1e-12));
+    }
+    // consistent stiffness
+    let nn = x.len();
+    let mut k = vec![vec![0.0; 3 * nn]; 3 * nn];
+    for (nodes, ke) in c.stiffness(&x, &x) {
+        for (a, &na) in nodes.iter().enumerate() {
+            for (b, &nb) in nodes.iter().enumerate() {
+                for i in 0..3 {
+                    for j in 0..3 {
+                        k[3 * na + i][3 * nb + j] += ke[3 * a + i][3 * b + j];
+                    }
+                }
+            }
+        }
+    }
+    let forces = |xc: &[[f64; 3]]| {
+        let mut d = c0.clone();
+        d.update(xc);
+        let mut f = vec![[0.0; 3]; nn];
+        d.add_forces(&x, xc, &mut f);
+        f
+    };
+    let h = 1e-6;
+    let mut worst = 0.0f64;
+    let kmax = k.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
+    for b in 0..nn {
+        for j in 0..3 {
+            let (mut xp, mut xm) = (x.clone(), x.clone());
+            xp[b][j] += h;
+            xm[b][j] -= h;
+            let (fp, fm) = (forces(&xp), forces(&xm));
+            for a in 0..nn {
+                for i in 0..3 {
+                    let fd = -(fp[a][i] - fm[a][i]) / (2.0 * h);
+                    worst = worst.max((k[3 * a + i][3 * b + j] - fd).abs());
+                }
+            }
+        }
+    }
+    assert!(worst < 1e-7 * kmax, "worst {worst}, max {kmax}");
+}

@@ -40,7 +40,7 @@
 //! contact facets.
 //!
 //! [`node_facet`]: FEBio's node-on-facet sliding contact (`sliding_with_gaps`), with
-//! optional Coulomb friction.
+//! optional Coulomb friction, and facet-on-facet sliding (`sliding-facet-on-facet`).
 //!
 //! 4.1a: [`solver`]: FEBio's static solution loop (time stepping, BFGS/Broyden, line search,
 //! convergence, reformations) for solids, springs, pressure loads and nodal boundary
