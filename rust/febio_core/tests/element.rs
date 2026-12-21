@@ -4,7 +4,12 @@ use febio_core::element::{det3, shape, shape_deriv, ElementTraits};
 use febio_core::ElemType;
 
 fn kinds() -> Vec<ElemType> {
-    vec![ElemType::Hex8, ElemType::Tet4, ElemType::Tet10]
+    vec![
+        ElemType::Hex8,
+        ElemType::Penta6,
+        ElemType::Tet4,
+        ElemType::Tet10,
+    ]
 }
 
 /// parametric coordinates of the nodes, in FEBio order
@@ -19,6 +24,14 @@ fn node_coords(k: &ElemType) -> Vec<[f64; 3]> {
             [1., -1., 1.],
             [1., 1., 1.],
             [-1., 1., 1.],
+        ],
+        ElemType::Penta6 => vec![
+            [0., 0., -1.],
+            [1., 0., -1.],
+            [0., 1., -1.],
+            [0., 0., 1.],
+            [1., 0., 1.],
+            [0., 1., 1.],
         ],
         ElemType::Tet4 => vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
         ElemType::Tet10 => {
@@ -94,6 +107,7 @@ fn derivatives_match_finite_differences() {
 fn reference_volumes() {
     for (k, v) in [
         (ElemType::Hex8, 8.0),
+        (ElemType::Penta6, 1.0),
         (ElemType::Tet4, 1.0 / 6.0),
         (ElemType::Tet10, 1.0 / 6.0),
     ] {

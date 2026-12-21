@@ -1,6 +1,6 @@
 //! Solid elements (ROADMAP 4.3): shape functions, integration rules and kinematics for
-//! hex8, tet4 and tet10, with FEBio's node ordering and default integration rules
-//! (hex8: 2x2x2 Gauss, FE_HEX8G8; tet4: 1 point, FE_TET4G1; tet10: FEBio's 8-point
+//! hex8, penta6, tet4 and tet10, with FEBio's node ordering and default integration rules
+//! (hex8: 2x2x2 Gauss, FE_HEX8G8; penta6: 6 points, FE_PENTA6G6; tet4: 1 point, FE_TET4G1; tet10: FEBio's 8-point
 //! rule, FE_TET10G8). Matches FECore/FESolidElementShape.cpp and FEElementTraits.cpp.
 use crate::model::ElemType;
 
@@ -36,6 +36,14 @@ pub fn shape(kind: &ElemType, r: f64, s: f64, t: f64) -> Vec<f64> {
             0.125 * (1.0 - r) * (1.0 + s) * (1.0 + t),
         ],
         ElemType::Tet4 => vec![1.0 - r - s - t, r, s, t],
+        ElemType::Penta6 => vec![
+            0.5 * (1.0 - t) * (1.0 - r - s),
+            0.5 * (1.0 - t) * r,
+            0.5 * (1.0 - t) * s,
+            0.5 * (1.0 + t) * (1.0 - r - s),
+            0.5 * (1.0 + t) * r,
+            0.5 * (1.0 + t) * s,
+        ],
         ElemType::Tet10 => {
             let (r1, r2, r3, r4) = (1.0 - r - s - t, r, s, t);
             vec![
@@ -85,6 +93,14 @@ pub fn shape_deriv(kind: &ElemType, r: f64, s: f64, t: f64) -> Vec<[f64; 3]> {
             [0.0, 1.0, 0.0],
             [0.0, 0.0, 1.0],
         ],
+        ElemType::Penta6 => vec![
+            [-0.5 * (1.0 - t), -0.5 * (1.0 - t), -0.5 * (1.0 - r - s)],
+            [0.5 * (1.0 - t), 0.0, -0.5 * r],
+            [0.0, 0.5 * (1.0 - t), -0.5 * s],
+            [-0.5 * (1.0 + t), -0.5 * (1.0 + t), 0.5 * (1.0 - r - s)],
+            [0.5 * (1.0 + t), 0.0, 0.5 * r],
+            [0.0, 0.5 * (1.0 + t), 0.5 * s],
+        ],
         ElemType::Tet10 => vec![
             [
                 -3.0 + 4.0 * r + 4.0 * (s + t),
@@ -107,7 +123,10 @@ pub fn shape_deriv(kind: &ElemType, r: f64, s: f64, t: f64) -> Vec<[f64; 3]> {
 
 /// Element types the core can integrate (shape functions and a default rule).
 pub fn supported(kind: &ElemType) -> bool {
-    matches!(kind, ElemType::Hex8 | ElemType::Tet4 | ElemType::Tet10)
+    matches!(
+        kind,
+        ElemType::Hex8 | ElemType::Penta6 | ElemType::Tet4 | ElemType::Tet10
+    )
 }
 
 /// FEBio's default integration rule for an element type: points (r, s, t) and weights.
@@ -128,6 +147,19 @@ pub fn default_rule(kind: &ElemType) -> (Vec<[f64; 3]>, Vec<f64>) {
             (p, vec![1.0; 8])
         }
         ElemType::Tet4 => (vec![[0.25, 0.25, 0.25]], vec![1.0 / 6.0]),
+        ElemType::Penta6 => {
+            // FE_PENTA6G6 (FEElementTraits.cpp)
+            let (a, b, c) = (1.0 / 6.0, 2.0 / 3.0, 1.0 / 3f64.sqrt());
+            let p = vec![
+                [a, a, -c],
+                [b, a, -c],
+                [a, b, -c],
+                [a, a, c],
+                [b, a, c],
+                [a, b, c],
+            ];
+            (p, vec![1.0 / 6.0; 6])
+        }
         ElemType::Tet10 => {
             // FE_TET10G8 (FEElementTraits.cpp), constants as given there
             let (a, b) = (0.0158359099, 0.3280546970);

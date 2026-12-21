@@ -5,7 +5,7 @@
 //! discrete (spring) sets and materials. Sections the core does not model yet are kept
 //! as generic [`model::Node`] trees.
 //!
-//! 4.3: [`element::ElementTraits`]: hex8, tet4 and tet10 shape functions, FEBio's default
+//! 4.3: [`element::ElementTraits`]: hex8, penta6, tet4 and tet10 shape functions, FEBio's default
 //! integration rules, and kinematics (Jacobian, shape-function gradients, deformation
 //! gradient).
 //!

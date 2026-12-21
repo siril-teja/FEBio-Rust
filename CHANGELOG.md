@@ -12,6 +12,15 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.20.0] - 2026-12-21
+
+### Added
+- **Penta6 elements** (ROADMAP 4.3b): FEBio's 6-node wedge with its default 6-point rule (FE_PENTA6G6). Uncoupled materials on penta6 use the three-field domain, as FEBio's `use_three_field_hex` does; xplt and VTK output.
+- Verification: the suite's 31 Penta6 models are biphasic, fluid or dynamic, so 64 hex8 suite models were converted to wedges (each hex split into two; matching surface facets split into triangles) and run in febio-rs and this repository's C++ FEBio. 52 of the 61 that finish in both give identical iteration counts and every convergence norm within 1e-6 (44 within 1e-8). The rest are round-off in converged norms or runs that fail in both codes.
+
+### Fixed
+- A `local` fiber or `mat_axis` that names an element node beyond the element's node count is refused at input (it panicked; FEBio reads out of range).
+
 ## [3.19.0] - 2026-12-21
 
 ### Added

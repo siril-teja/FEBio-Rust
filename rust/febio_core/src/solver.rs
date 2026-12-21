@@ -1155,6 +1155,14 @@ impl<'a> StaticSolver<'a> {
             }
             let mat = from_model(&m.materials[mk])?;
             let tr = ElementTraits::new(&b.kind);
+            if mat.local_nodes() > tr.nodes {
+                return Err(format!(
+                    "material {key}: local fiber or axes node {} exceeds the {} nodes of {:?} elements",
+                    mat.local_nodes(),
+                    tr.nodes,
+                    b.kind
+                ));
+            }
             // FESolidDomainFactory: the domain type given in <MeshDomains>, else three-field
             // for uncoupled materials on hex8/penta6 (use_three_field_hex) or tets
             // (use_three_field_tet)
