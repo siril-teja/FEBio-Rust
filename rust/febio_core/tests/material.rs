@@ -7,6 +7,7 @@ use febio_core::material::{
     LocalAxes, MatAxis, Mixture, MooneyRivlin, NeoHookean, OrthoElastic, Point, TransIso,
     TransIsoMatrix, UncoupledMixture, Volumetric,
 };
+use febio_core::ogden::{Ogden, OgdenUnconstrained, Terms};
 
 fn ortho() -> OrthoElastic {
     // Finley et al. cortical bone
@@ -182,6 +183,8 @@ fn mats() -> Vec<(&'static str, Box<dyn ElasticMaterial>)> {
             }),
         ),
         ("annulus mixture", Box::new(annulus())),
+        ("Ogden", Box::new(ogden())),
+        ("Ogden unconstrained", Box::new(ogden_u())),
         ("Mooney-Rivlin", Box::new(mr(0))),
         ("Mooney-Rivlin NIKE3D", Box::new(mr(1))),
         ("Mooney-Rivlin Abaqus", Box::new(mr(2))),
@@ -198,6 +201,27 @@ fn mats() -> Vec<(&'static str, Box<dyn ElasticMaterial>)> {
             }),
         ),
     ]
+}
+
+fn ogden_terms() -> Terms {
+    Terms {
+        c: [0.7, -0.2, 0.05, 0.0, 0.0, 0.0],
+        m: [2.5, -1.5, 6.0, 1.0, 1.0, 1.0],
+    }
+}
+
+fn ogden() -> Ogden {
+    Ogden {
+        terms: ogden_terms(),
+        vol: Volumetric { k: 30.0, model: 0 },
+    }
+}
+
+fn ogden_u() -> OgdenUnconstrained {
+    OgdenUnconstrained {
+        terms: ogden_terms(),
+        cp: 25.0,
+    }
 }
 
 /// a material point with a rotated local coordinate system
@@ -541,4 +565,80 @@ fn damage_uses_the_history() {
     assert!(s1[2][2] < s0[2][2] && s0[2][2] < sb[2][2]);
     // E_zz = (1.1^2 - 1) / 2 = 0.105 is the criterion
     assert!((m.criterion(&f, &p0) - 0.105).abs() < 1e-15);
+}
+
+/// Ogden with (c, m) = (4 c1, 2) and (4 c2, -2) is Mooney-Rivlin (c1, c2); its tangent and
+/// the unconstrained one's match the Truesdell rate where two principal stretches are equal
+#[test]
+fn ogden_special_cases() {
+    let f0: Mat3 = [[1.08, 0.12, -0.05], [0.03, 0.93, 0.07], [-0.06, 0.04, 1.11]];
+    let m = mr(0);
+    let og = Ogden {
+        terms: Terms {
+            c: [4.0 * m.c1, 4.0 * m.c2, 0.0, 0.0, 0.0, 0.0],
+            m: [2.0, -2.0, 1.0, 1.0, 1.0, 1.0],
+        },
+        vol: m.vol,
+    };
+    let (s1, s2) = (
+        m.stress(&f0, &Point::global()),
+        og.stress(&f0, &Point::global()),
+    );
+    let (c1, c2) = (
+        m.tangent(&f0, &Point::global()),
+        og.tangent(&f0, &Point::global()),
+    );
+    for i in 0..3 {
+        for j in 0..3 {
+            assert!((s1[i][j] - s2[i][j]).abs() < 1e-12, "stress {i}{j}");
+            for k in 0..3 {
+                for l in 0..3 {
+                    assert!((c1[i][j][k][l] - c2[i][j][k][l]).abs() < 1e-11);
+                }
+            }
+        }
+    }
+    // uniaxial stretch: two equal principal stretches (FEBio's equal-eigenvalue branch)
+    let fu: Mat3 = [[1.2, 0.0, 0.0], [0.0, 0.95, 0.0], [0.0, 0.0, 0.95]];
+    let d: Mat3 = [[0.2, 0.05, -0.1], [0.05, -0.3, 0.15], [-0.1, 0.15, 0.25]];
+    let h = 1e-6;
+    let mats: Vec<(&str, Box<dyn ElasticMaterial>)> = vec![
+        ("Ogden", Box::new(ogden())),
+        ("Ogden unconstrained", Box::new(ogden_u())),
+    ];
+    for (n, m) in mats {
+        let tau = |eps: f64| {
+            let mut g = I3;
+            for i in 0..3 {
+                for j in 0..3 {
+                    g[i][j] += eps * d[i][j];
+                }
+            }
+            let f = mul(&g, &fu);
+            let s = m.stress(&f, &Point::global());
+            let jj = det3(&f);
+            s.map(|r| r.map(|x| x * jj))
+        };
+        let (tp, tm, t0) = (tau(h), tau(-h), tau(0.0));
+        let c = m.tangent(&fu, &Point::global());
+        let j0 = det3(&fu);
+        let mut worst: f64 = 0.0;
+        for i in 0..3 {
+            for k in 0..3 {
+                let rate = (tp[i][k] - tm[i][k]) / (2.0 * h);
+                let mut lt = 0.0;
+                for r in 0..3 {
+                    lt += d[i][r] * t0[r][k] + t0[i][r] * d[k][r];
+                }
+                let mut cd = 0.0;
+                for p in 0..3 {
+                    for q in 0..3 {
+                        cd += c[i][k][p][q] * d[p][q];
+                    }
+                }
+                worst = worst.max((rate - lt - j0 * cd).abs());
+            }
+        }
+        assert!(worst < 1e-6, "{n}: tangent mismatch {worst:e}");
+    }
 }

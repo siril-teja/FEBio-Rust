@@ -3059,7 +3059,8 @@ impl<'a> StaticSolver<'a> {
         let (mut norm_ri, mut norm_ei, mut norm_em) = (0.0f64, 0.0f64, 0.0f64);
         // first displacement increment norm: the log's INITIAL displacement norm
         let mut norm_u0 = 0.0f64;
-        // the step's first residual norm, kept when divergence resets the reference norms
+        // the step's first residual norm, raised to the residual of each iterate that does not
+        // diverge in energy; kept when divergence resets the reference norms
         let mut norm_r00 = 0.0f64;
         let mut niter = 0;
         let mut naug = 0;
@@ -3126,6 +3127,12 @@ impl<'a> StaticSolver<'a> {
             // by a negative Jacobian, depending on round-off).
             if conv && norm_r00 > 0.0 && norm_r1 > DIVERGED_RESIDUAL * norm_r00 {
                 return Err(StepError::Diverged);
+            }
+            // a step can start from a round-off-zero residual (e.g. 1e-68 before contact
+            // engages); the reference is the largest residual of an iterate that did not
+            // diverge in energy
+            if norm_e1 <= norm_em {
+                norm_r00 = norm_r00.max(norm_r1);
             }
             if self.logging() {
                 let e = |v: f64| fmt_e(v);

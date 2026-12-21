@@ -12,6 +12,14 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.23.0] - 2026-12-21
+
+### Added
+- **Ogden** (ROADMAP 4.4f): FEBio's uncoupled `Ogden` and coupled `Ogden unconstrained` (`cp`), up to six terms (`c1`..`c6`, `m1`..`m6`), evaluated with FEBio's cyclic Jacobi eigen-decomposition and its tangent for equal principal stretches. Test-suite co28, co29, co38, co39, co40, ma01 and ma02 match FEBio's gold standards (89 of 95 models with a gold standard identical); co37 is round-off sensitive (347 iterations, gold 345, this repository's C++ FEBio 348).
+
+### Fixed
+- The solver's guard against accepting a diverged state compared the residual with the step's first residual only, which can be round-off zero (1e-68 before contact engages, co37); the reference is now the largest residual of an iterate that did not diverge in energy.
+
 ## [3.22.0] - 2026-12-21
 
 ### Added

@@ -22,7 +22,7 @@
 //! `<MeshData><ElementData type="mat_axis">`; `local` and `spherical` fiber generators.
 //! 4.5c: uncoupled solid mixtures and the uncoupled fiber-exp-linear fiber.
 //! 4.4d: elastic damage (coupled and uncoupled) and fiber-pow-linear fibers ([`damage`]).
-//! 4.4e: isotropic Veronda-Westmann.
+//! 4.4e: isotropic Veronda-Westmann. 4.4f: Ogden and Ogden unconstrained ([`ogden`]).
 //!
 //! 4.6: [`loadcurve`] (FEBio point curves), [`spring`] (linear and nonlinear springs of the
 //! `<Discrete>` section), [`surface`] (surface facets, follower pressure loads with
@@ -56,6 +56,7 @@ pub mod loadcurve;
 pub mod material;
 pub mod model;
 pub mod node_facet;
+pub mod ogden;
 pub mod output;
 pub mod rigid;
 pub mod solver;
