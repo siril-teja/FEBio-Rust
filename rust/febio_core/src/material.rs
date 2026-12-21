@@ -45,6 +45,11 @@ pub struct Point {
     /// the largest damage criterion of the converged steps (FEDamageMaterialPoint::m_Emax;
     /// zero for materials without history)
     pub hist: f64,
+    /// the point's index in its block, [element * gauss points + point] (materials with
+    /// per-point state keep it by this index)
+    pub id: usize,
+    /// the current time
+    pub t: f64,
 }
 
 impl Point {
@@ -55,6 +60,8 @@ impl Point {
             r0: [0.0; 3],
             a: [0.0; 3],
             hist: 0.0,
+            id: 0,
+            t: 0.0,
         }
     }
 }
@@ -123,6 +130,26 @@ pub trait ElasticMaterial: Send + Sync {
     fn criterion(&self, _f: &Mat3, _pt: &Point) -> f64 {
         0.0
     }
+    /// the damage D of a damage material (FEDamageMaterial::Damage; 0 otherwise)
+    fn damage_fraction(&self, _f: &Mat3, _pt: &Point) -> f64 {
+        0.0
+    }
+    /// whether the material is a fiber (FEElasticFiberMaterial)
+    fn is_fiber(&self) -> bool {
+        false
+    }
+    /// whether the material keeps a state per point that changes within a step (reactive
+    /// viscoelastic generations): the solver allocates it with `init_state`, calls
+    /// `update_state` at every residual evaluation before the stress (FEBio's
+    /// UpdateSpecializedMaterialPoints), `commit_state` when a step converges and
+    /// `rollback_state` before a step is (re)started
+    fn has_state(&self) -> bool {
+        false
+    }
+    fn init_state(&self, _n: usize) {}
+    fn update_state(&self, _f: &Mat3, _pt: &Point) {}
+    fn commit_state(&self) {}
+    fn rollback_state(&self) {}
 }
 
 /// An uncoupled material (FEBio's FEUncoupledMaterial): sigma = dev part + U'(J) I with
@@ -890,6 +917,9 @@ impl FiberExpPow {
 }
 
 impl ElasticMaterial for FiberExpPow {
+    fn is_fiber(&self) -> bool {
+        true
+    }
     fn stress(&self, f: &Mat3, pt: &Point) -> Mat3 {
         let (x, nn, j) = self.parts(f, pt);
         let mut s = [[0.0; 3]; 3];
@@ -1386,6 +1416,21 @@ impl ElasticMaterial for Mixture {
             .find(|p| p.history())
             .map_or(0.0, |p| p.criterion(f, pt))
     }
+    fn has_state(&self) -> bool {
+        self.parts.iter().any(|p| p.has_state())
+    }
+    fn init_state(&self, n: usize) {
+        self.parts.iter().for_each(|p| p.init_state(n));
+    }
+    fn update_state(&self, f: &Mat3, pt: &Point) {
+        self.parts.iter().for_each(|p| p.update_state(f, pt));
+    }
+    fn commit_state(&self) {
+        self.parts.iter().for_each(|p| p.commit_state());
+    }
+    fn rollback_state(&self) {
+        self.parts.iter().for_each(|p| p.rollback_state());
+    }
 }
 
 /// a material's `mat_axis`
@@ -1833,6 +1878,9 @@ fn from_tree(t: &Node) -> Result<Box<dyn ElasticMaterial>, String> {
                 vol: Volumetric::from_tree(t, kind)?,
             }))
         }
+        "reactive viscoelastic" | "uncoupled reactive viscoelastic" => {
+            crate::rve::from_tree(t, kind, &from_tree)
+        }
         k => crate::damage::from_tree(t, k, &from_tree)
             .unwrap_or_else(|| Err(format!("material type '{k}' is not supported yet"))),
     }
@@ -1925,5 +1973,20 @@ impl ElasticMaterial for UncoupledMixture {
             .iter()
             .find(|p| p.history())
             .map_or(0.0, |p| p.criterion(f, pt))
+    }
+    fn has_state(&self) -> bool {
+        self.parts.iter().any(|p| p.has_state())
+    }
+    fn init_state(&self, n: usize) {
+        self.parts.iter().for_each(|p| p.init_state(n));
+    }
+    fn update_state(&self, f: &Mat3, pt: &Point) {
+        self.parts.iter().for_each(|p| p.update_state(f, pt));
+    }
+    fn commit_state(&self) {
+        self.parts.iter().for_each(|p| p.commit_state());
+    }
+    fn rollback_state(&self) {
+        self.parts.iter().for_each(|p| p.rollback_state());
     }
 }

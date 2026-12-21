@@ -54,6 +54,15 @@ NOTES = {
     "co21": "Two-pass friction; a separated node projects exactly onto an edge shared by two "
             "facets at equal distance, and the facet picked depends on the last bit of the "
             "positions (FEBio keeps the first). Off by one iteration; data within 3e-7.",
+    "co37": "Facet-on-facet contact on Ogden: round-off differences grow over the run. "
+            "FEBio's own build here gives [30, 348, 434, 48], also not the gold standard; "
+            "data within 7e-4.",
+    "ma26": "Reactive viscoelasticity: at a step's first evaluation (old positions) the "
+            "trigger strain is round-off zero (~1e-16) against FEBio's threshold 10 eps, so "
+            "whether a bond generation forms there depends on the last bits of F. FEBio's own "
+            "build here gives [500, 1450, 1979, 1450] as febio-rs does; data within 7e-13.",
+    "ma27": "As ma26 (distortion-dependent relaxation). FEBio's own build here gives "
+            "[500, 1450, 1950, 1450] as febio-rs does; data within 2e-12.",
 }
 
 

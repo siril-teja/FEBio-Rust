@@ -12,6 +12,12 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.24.0] - 2026-12-21
+
+### Added
+- **Reactive viscoelasticity** (ROADMAP 4.4g): FEBio's `reactive viscoelastic` and `uncoupled reactive viscoelastic` (strong bonds plus weak bonds that break and reform in generations). Each integration point keeps its generations, updated at every residual evaluation as FEBio's UpdateSpecializedMaterialPoints does, kept when a step converges and restored when a step is retried. Supported: kinetics types I and II, the any-strain, distortional and dilatational triggers, `emin`, `wmin` with generation culling, an `elastic damage` strong-bond material, and the relaxations `relaxation-exponential`, `-exp-distortion`, `-Fung`, `-Park`, `-Park-distortion`, `-power`, `-power-distortion`, `-Prony`, `-Malkin`, `-Malkin-distortion` and `-CSexp`, with FEBio's special functions (Ei, upper incomplete gamma, K1). Test-suite ma28–ma31, ma35, ma38, ma39, ma41, ma43, ma45, ma46 and ma67 match FEBio's gold standards; ma26 and ma27 are round-off sensitive (one or two iterations; data within 2e-12). 101 of 109 models with a gold standard are identical.
+- A material can keep per-point state that changes within a step (`ElasticMaterial::has_state` and its update, commit and rollback hooks); material points carry their index and the current time.
+
 ## [3.23.0] - 2026-12-21
 
 ### Added

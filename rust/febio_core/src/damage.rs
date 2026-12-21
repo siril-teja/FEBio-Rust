@@ -30,8 +30,14 @@ fn c_erfc(x: f64) -> f64 {
 /// FEBio's `eigen_decomposition` (FECore/eig3.cpp: the JAMA symmetric Householder
 /// reduction and QL algorithm for 3 x 3 matrices); eigenvalues in ascending order, as
 /// mat3ds::eigen2 returns them
-#[allow(clippy::needless_range_loop)]
 pub fn eigen_sym(a: &Mat3) -> [f64; 3] {
+    eigen_sym_vectors(a).0
+}
+
+/// [`eigen_sym`] with the unit eigenvectors (`v[i]` belongs to `d[i]`), as mat3ds::eigen2
+/// returns them
+#[allow(clippy::needless_range_loop)]
+pub fn eigen_sym_vectors(a: &Mat3) -> ([f64; 3], [[f64; 3]; 3]) {
     const N: usize = 3;
     let mut v = *a;
     let mut d = [0.0; N];
@@ -208,9 +214,17 @@ pub fn eigen_sym(a: &Mat3) -> [f64; 3] {
         if k != i {
             d[k] = d[i];
             d[i] = p;
+            for row in v.iter_mut() {
+                row.swap(i, k);
+            }
         }
     }
-    d
+    let r = [
+        [v[0][0], v[1][0], v[2][0]],
+        [v[0][1], v[1][1], v[2][1]],
+        [v[0][2], v[1][2], v[2][2]],
+    ];
+    (d, r)
 }
 
 /// FEBio "fiber-pow-linear" (FEElasticFiberPowLinear: FEFiberPowLinear on a fiber
@@ -410,6 +424,9 @@ impl Uncoupled for FiberPowLinear {
 }
 
 impl ElasticMaterial for FiberPowLinear {
+    fn is_fiber(&self) -> bool {
+        true
+    }
     fn stress(&self, f: &Mat3, pt: &Point) -> Mat3 {
         if self.vol.is_some() {
             return crate::material::uncoupled_stress(self, f, pt);
@@ -676,6 +693,9 @@ impl ElasticMaterial for Damage {
     }
     fn criterion(&self, f: &Mat3, pt: &Point) -> f64 {
         Damage::criterion(self, f, pt)
+    }
+    fn damage_fraction(&self, f: &Mat3, pt: &Point) -> f64 {
+        Damage::damage(self, f, pt)
     }
 }
 

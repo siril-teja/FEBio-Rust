@@ -232,6 +232,8 @@ fn qrot() -> Point {
         r0: [1.5, -0.5, 2.0],
         a: [0.3, 0.2, 0.9],
         hist: 0.0,
+        id: 0,
+        t: 0.0,
     }
 }
 
@@ -557,6 +559,8 @@ fn damage_uses_the_history() {
     let p0 = Point::global();
     let p1 = Point {
         hist: 0.5,
+        id: 0,
+        t: 0.0,
         ..Point::global()
     };
     let (s0, s1) = (m.stress(&f, &p0), m.stress(&f, &p1));
@@ -641,4 +645,119 @@ fn ogden_special_cases() {
         }
         assert!(worst < 1e-6, "{n}: tangent mismatch {worst:e}");
     }
+}
+
+/// FEBio's special functions for the bond relaxations (Ei, upper incomplete gamma, K1)
+#[test]
+fn rve_special_functions() {
+    use febio_core::rve::{bessel_k1, expint_ei, gamma_inc_q};
+    assert!((expint_ei(-0.5) + 0.5597735947761608).abs() < 1e-14);
+    assert!((expint_ei(2.0) - 4.954_234_356_001_89).abs() < 1e-13);
+    assert!((gamma_inc_q(0.5, 1.3) - 0.1894110031620849).abs() < 1e-14);
+    assert!((gamma_inc_q(2.5, 0.7) - 1.2287269648652963).abs() < 1e-13);
+    assert!((gamma_inc_q(2.5, 5.0) - 0.10001325131715741).abs() < 1e-14);
+    // Abramowitz & Stegun polynomial approximations (relative error ~1e-7)
+    assert!((bessel_k1(0.5) / 1.656441120 - 1.0).abs() < 1e-6);
+    assert!((bessel_k1(3.0) / 0.04015643113 - 1.0).abs() < 1e-6);
+}
+
+/// relaxation functions are 1 at t = 0 and decay
+#[test]
+fn rve_relaxations() {
+    use febio_core::rve::Relaxation;
+    let rs = [
+        Relaxation::Exponential { tau: 0.2 },
+        Relaxation::ExpDistortion {
+            tau0: 0.2,
+            tau1: 0.5,
+            alpha: 2.0,
+        },
+        Relaxation::Fung {
+            tau1: 0.01,
+            tau2: 1.0,
+        },
+        Relaxation::Power {
+            tau: 0.2,
+            beta: 0.5,
+        },
+        Relaxation::Malkin {
+            tau1: 0.01,
+            tau2: 1.0,
+            beta: 1.0,
+        },
+        Relaxation::Malkin {
+            tau1: 0.01,
+            tau2: 1.0,
+            beta: 2.5,
+        },
+        Relaxation::CSexp { tau: 0.2 },
+        Relaxation::Prony {
+            t: [0.1, 1.0, 1.0, 1.0, 1.0, 1.0],
+            g: [0.4, 0.6, 0.0, 0.0, 0.0, 0.0],
+            sg: 1.0,
+        },
+    ];
+    let f: Mat3 = [[1.2, 0.0, 0.0], [0.0, 0.95, 0.0], [0.0, 0.0, 0.95]];
+    for r in &rs {
+        assert!((r.g(&f, 0.0) - 1.0).abs() < 1e-6, "{r:?} at 0");
+        let (a, b, c) = (r.g(&f, 0.01), r.g(&f, 0.1), r.g(&f, 2.0));
+        assert!(1.0 >= a && a > b && b > c && c >= 0.0, "{r:?}: {a} {b} {c}");
+    }
+    assert!((rs[0].g(&f, 0.1) - (-0.5f64).exp()).abs() < 1e-15);
+}
+
+/// stress relaxation at one point: under a held stretch the weak bonds relax as
+/// exp(-(t - t1)/tau) (no new generation forms); a failed step's generation is undone
+#[test]
+fn rve_stress_relaxation() {
+    use febio_core::rve::{ReactiveViscoelastic, Relaxation};
+    let tau = 0.2;
+    let m = ReactiveViscoelastic::new(
+        Box::new(NeoHookean { e: 1.0, v: 0.3 }),
+        Box::new(NeoHookean { e: 2.0, v: 0.3 }),
+        Relaxation::Exponential { tau },
+        1,
+        0,
+        0.0,
+        0.0,
+        None,
+    );
+    m.init_state(1);
+    let f: Mat3 = [[1.1, 0.0, 0.0], [0.0, 0.97, 0.0], [0.0, 0.0, 0.97]];
+    let sb = NeoHookean { e: 1.0, v: 0.3 }.stress(&f, &Point::global());
+    let sw = NeoHookean { e: 2.0, v: 0.3 }.stress(&f, &Point::global());
+    let at = |t: f64| Point {
+        t,
+        ..Point::global()
+    };
+    // step 1 (t = 0.1): the stretch is applied, one generation forms
+    m.update_state(&f, &at(0.1));
+    m.commit_state();
+    assert_eq!(m.generations(0), 1);
+    for t in [0.2, 0.3, 0.5] {
+        m.rollback_state();
+        m.update_state(&f, &at(t));
+        m.commit_state();
+        assert_eq!(m.generations(0), 1, "no generation under a held stretch");
+        let s = m.stress(&f, &at(t));
+        let g = (-(t - 0.1) / tau).exp();
+        for i in 0..3 {
+            for j in 0..3 {
+                assert!(
+                    (s[i][j] - sb[i][j] - g * sw[i][j]).abs() < 1e-12,
+                    "t={t} {i}{j}"
+                );
+            }
+        }
+    }
+    // a changed stretch forms a generation; rolling back the step removes it
+    let f2: Mat3 = [[1.2, 0.0, 0.0], [0.0, 0.95, 0.0], [0.0, 0.0, 0.95]];
+    m.rollback_state();
+    m.update_state(&f2, &at(0.6));
+    assert_eq!(m.generations(0), 2);
+    m.rollback_state();
+    assert_eq!(m.generations(0), 1);
+    // at time 0 the weak bonds carry no stress
+    let s0 = m.stress(&f, &Point::global());
+    assert!((s0[0][0] - sb[0][0]).abs() < 1e-15);
 }

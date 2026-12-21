@@ -89,6 +89,7 @@ Status: ✅ done · 🟡 partly done · 🔄 in progress · ⬜ planned · ➖ c
 | 4.4d | `elastic damage`, `uncoupled elastic damage` (all FEBio CDFs and criteria); `fiber-pow-linear`, `fiber-pow-linear-uncoupled` | ✅ 3.19.0 |
 | 4.4e | `Veronda-Westmann` (isotropic, FEVerondaWestmann) | ✅ 3.21.0 |
 | 4.4f | Ogden (`Ogden`, uncoupled, and `Ogden unconstrained`; up to six terms, FEBio's Jacobi eigen-decomposition and equal-stretch tangent): co28, co29, co38, co39, co40, ma01, ma02 match FEBio's gold standards | ✅ 3.23.0 |
+| 4.4g | Reactive viscoelasticity (`reactive viscoelastic`, `uncoupled reactive viscoelastic`; bond generations per point with commit/rollback, kinetics I and II, strain triggers, generation culling, elastic-damage base; exponential, exp-distortion, Fung, Park, power, Prony, Malkin and CSexp relaxations): 12 of 14 suite models match FEBio's gold standards, the other two are round-off sensitive | ✅ 3.24.0 |
 | 4.5 | Materials: Holmes–Mow + fiber-exp-pow mixtures, local axes | ✅ |
 | 4.5b | Material axes: `mat_axis` `vector` / `local` on orthotropic elastic and mixtures, `<ElementData type="mat_axis">`; `local`, `spherical` fiber generators | ✅ 3.17.0 |
 | 4.5c | `uncoupled solid mixture`, `uncoupled fiber-exp-linear` | ✅ 3.18.0 |
