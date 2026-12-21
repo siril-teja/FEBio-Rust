@@ -74,8 +74,18 @@ pub fn read_str(text: &str) -> Result<Model, Error> {
                 .parent_element()
                 .map(|p| p.tag_name().name())
                 .unwrap_or("");
+            // inside <Step><step>, the section is the step's child holding the parameter
+            let mut name = sec.tag_name().name();
+            if name == "Step" {
+                if let Some(a) = d.ancestors().find(|a| {
+                    a.parent_element()
+                        .is_some_and(|p| p.tag_name().name() == "step")
+                }) {
+                    name = a.tag_name().name();
+                }
+            }
             m.lc_params.push((
-                sec.tag_name().name().to_string(),
+                name.to_string(),
                 parent.to_string(),
                 d.tag_name().name().to_string(),
             ));
@@ -111,6 +121,7 @@ pub fn read_str(text: &str) -> Result<Model, Error> {
             _ => m.sections.push(tree(sec)),
         }
     }
+    flatten_single_step(&mut m);
     m.mesh_domains = domains.iter().map(|(part, _)| part.clone()).collect();
     for (part, mat) in domains {
         for b in m
@@ -122,6 +133,35 @@ pub fn read_str(text: &str) -> Result<Model, Error> {
         }
     }
     Ok(m)
+}
+
+/// A `<Step>` with one `<step>` is the whole analysis: its sections act exactly as the
+/// model-level ones do, so they are merged into them (FEBio applies model-level boundary
+/// conditions, loads and contact before the step's; the step's `<Control>` entries replace
+/// the model-level ones). Several steps stay in `<Step>`, which the solver refuses.
+fn flatten_single_step(m: &mut Model) {
+    let Some(i) = m.sections.iter().position(|s| s.name == "Step") else {
+        return;
+    };
+    let steps = &m.sections[i].children;
+    if steps.len() != 1 || steps[0].name != "step" {
+        return;
+    }
+    let step = m.sections.remove(i).children.remove(0);
+    for sec in step.children {
+        match m.sections.iter_mut().find(|s| s.name == sec.name) {
+            Some(top) if sec.name == "Control" => {
+                for c in sec.children {
+                    match top.children.iter_mut().find(|t| t.name == c.name) {
+                        Some(t) => *t = c,
+                        None => top.children.push(c),
+                    }
+                }
+            }
+            Some(top) => top.children.extend(sec.children),
+            None => m.sections.push(sec),
+        }
+    }
 }
 
 fn tree(n: roxmltree::Node) -> Node {

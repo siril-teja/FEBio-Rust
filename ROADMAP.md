@@ -79,6 +79,7 @@ Status: ✅ done · 🟡 partly done · 🔄 in progress · ⬜ planned · ➖ c
 | 4.1b | Rigid bodies in the solver (fixed dofs, forces and moments; rigid–deformable coupling of solids, springs and pressure) | ✅ |
 | 4.1c | Contact in the solver (sliding-elastic, sliding2, node-on-facet; augmentation) | ✅ |
 | 4.1d | Broyden quasi-Newton (FEBio's `FEBroydenStrategy`; `qnmethod` 1 / `qn_method type="Broyden"`, FEBio's default for biphasic analyses) and the `max_buffer_size` / `cycle_buffer` controls for both methods: on the 21 test-suite models febio-rs runs, switched to Broyden, 18 give C++ FEBio's statistics exactly (`rust/bench/testsuite/qn_check.py`); co16, co20, co21 are round-off sensitive | ✅ 3.9.0 |
+| 4.1e | A `<Step>` with one `<step>` (FEBio Studio's layout): its sections merged into the model-level ones; FESolidSolver2 `logSolve` (logarithmic residual transform) | ✅ 3.21.0 |
 | 4.2 | `.feb` reader (2.5 / 4.0) | ✅ |
 | 4.3 | Elements: hex8, tet4, tet10 | ✅ |
 | 4.3b | Elements: penta6 (FE_PENTA6G6, three-field with uncoupled materials as in FEBio) | ✅ 3.20.0 |
@@ -86,6 +87,7 @@ Status: ✅ done · 🟡 partly done · 🔄 in progress · ⬜ planned · ➖ c
 | 4.4b | Uncoupled materials (Mooney-Rivlin; FEBio's four `pressure_model` volumetric energies) and the three-field (mean dilatation) solid domain with FEBio's default domain selection | ✅ 3.12.0 |
 | 4.4c | `trans iso Mooney-Rivlin`, `trans iso Veronda-Westmann` (FEFiberExpLinearUC fiber); `<MeshData><ElementData type="fiber">` per-element fiber directions | ✅ 3.16.0 |
 | 4.4d | `elastic damage`, `uncoupled elastic damage` (all FEBio CDFs and criteria); `fiber-pow-linear`, `fiber-pow-linear-uncoupled` | ✅ 3.19.0 |
+| 4.4e | `Veronda-Westmann` (isotropic, FEVerondaWestmann) | ✅ 3.21.0 |
 | 4.5 | Materials: Holmes–Mow + fiber-exp-pow mixtures, local axes | ✅ |
 | 4.5b | Material axes: `mat_axis` `vector` / `local` on orthotropic elastic and mixtures, `<ElementData type="mat_axis">`; `local`, `spherical` fiber generators | ✅ 3.17.0 |
 | 4.5c | `uncoupled solid mixture`, `uncoupled fiber-exp-linear` | ✅ 3.18.0 |
