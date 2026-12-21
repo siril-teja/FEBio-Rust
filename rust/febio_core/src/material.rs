@@ -1710,6 +1710,14 @@ fn from_tree(t: &Node) -> Result<Box<dyn ElasticMaterial>, String> {
                 vol: Volumetric::from_tree(t, kind)?,
             }))
         }
+        "Ogden" => Ok(Box::new(crate::ogden::Ogden {
+            terms: crate::ogden::terms_from(|n| t.child(n).and_then(|c| c.value()), kind)?,
+            vol: Volumetric::from_tree(t, kind)?,
+        })),
+        "Ogden unconstrained" => Ok(Box::new(crate::ogden::OgdenUnconstrained {
+            terms: crate::ogden::terms_from(|n| t.child(n).and_then(|c| c.value()), kind)?,
+            cp: opt("cp", 0.0),
+        })),
         "Veronda-Westmann" => {
             // FEVerondaWestmann: the matrix of trans iso Veronda-Westmann with the same
             // operations, and no fiber (c3 = c5 = 0)

@@ -17,9 +17,14 @@ co19
 co20
 co22
 co27
+co28
+co29
 co31
 co32
 co35
+co38
+co39
+co40
 co41
 co45
 co46
@@ -51,6 +56,8 @@ fi08
 fi09
 fi10
 fi11
+ma01
+ma02
 ma03
 ma11
 ma15

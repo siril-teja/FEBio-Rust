@@ -88,6 +88,7 @@ Status: ✅ done · 🟡 partly done · 🔄 in progress · ⬜ planned · ➖ c
 | 4.4c | `trans iso Mooney-Rivlin`, `trans iso Veronda-Westmann` (FEFiberExpLinearUC fiber); `<MeshData><ElementData type="fiber">` per-element fiber directions | ✅ 3.16.0 |
 | 4.4d | `elastic damage`, `uncoupled elastic damage` (all FEBio CDFs and criteria); `fiber-pow-linear`, `fiber-pow-linear-uncoupled` | ✅ 3.19.0 |
 | 4.4e | `Veronda-Westmann` (isotropic, FEVerondaWestmann) | ✅ 3.21.0 |
+| 4.4f | Ogden (`Ogden`, uncoupled, and `Ogden unconstrained`; up to six terms, FEBio's Jacobi eigen-decomposition and equal-stretch tangent): co28, co29, co38, co39, co40, ma01, ma02 match FEBio's gold standards | ✅ 3.23.0 |
 | 4.5 | Materials: Holmes–Mow + fiber-exp-pow mixtures, local axes | ✅ |
 | 4.5b | Material axes: `mat_axis` `vector` / `local` on orthotropic elastic and mixtures, `<ElementData type="mat_axis">`; `local`, `spherical` fiber generators | ✅ 3.17.0 |
 | 4.5c | `uncoupled solid mixture`, `uncoupled fiber-exp-linear` | ✅ 3.18.0 |
