@@ -12,6 +12,16 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.18.0] - 2026-12-21
+
+### Added
+- **Uncoupled solid mixture** (ROADMAP 4.5c): port of FEUncoupledElasticMixture, the sum of its uncoupled components' deviatoric stresses and tangents with the mixture's own `k` and `pressure_model`, solved on the three-field domain where FEBio does. `mat_axis` (`vector`, `local`) and `<ElementData type="mat_axis">` apply as for the solid mixture.
+- **`uncoupled fiber-exp-linear`** (FEUncoupledFiberExpLinear): the tension-only exponential-linear fiber of the trans-iso materials on its own (`c3`, `c4`, `c5`, `lambda`).
+- Test suite: ma63 and ma65 now match FEBio's gold standards exactly in steps, iterations, residual evaluations and reformations, with data within 3e-12, and are added to the CI `--check` list. 70 of 552 models run; 62 of the 67 with a gold standard are identical. The other twelve uncoupled-mixture models each need another component (elastic damage, active contraction, viscous, fiber-CDF, reactive viscoelastic). Uncoupled mixtures with material and element axes give this repository's C++ FEBio's iterations and convergence norms in every step.
+
+### Changed
+- An uncoupled material's `k` defaults to 0 as in FEBio; a top-level uncoupled material needs k > 0 ("K must be a positive number"), and a component's `k` is ignored.
+
 ## [3.17.0] - 2026-12-20
 
 ### Added

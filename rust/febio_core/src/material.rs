@@ -129,10 +129,14 @@ pub struct Volumetric {
 
 impl Volumetric {
     fn from_tree(t: &Node, kind: &str) -> Result<Volumetric, String> {
-        let k = t
-            .child("k")
-            .and_then(|c| c.value())
-            .ok_or_else(|| format!("material '{kind}': missing parameter k"))?;
+        // FEUncoupledMaterial: k defaults to 0; only a top-level material needs k > 0
+        // (checked in `from_model`); a component's k is ignored
+        let k = match t.child("k") {
+            None => 0.0,
+            Some(c) => c
+                .value()
+                .ok_or_else(|| format!("material '{kind}': bad parameter k"))?,
+        };
         if k < 0.0 {
             return Err(format!("material '{kind}': k = {k} must be >= 0"));
         }
@@ -966,6 +970,9 @@ pub enum TransIsoMatrix {
     MooneyRivlin { c1: f64, c2: f64 },
     /// FETransIsoVerondaWestmann: W = c1 (exp(c2 (I1~ - 3)) - 1) - c1 c2 / 2 (I2~ - 3)
     VerondaWestmann { c1: f64, c2: f64 },
+    /// no matrix: FEBio "uncoupled fiber-exp-linear" (FEUncoupledFiberExpLinear), the
+    /// fiber alone
+    None,
 }
 
 /// FEBio's transversely isotropic uncoupled materials ("trans iso Mooney-Rivlin", "trans
@@ -1026,6 +1033,7 @@ impl TransIso {
     fn w(&self, i1: f64) -> (f64, f64, f64) {
         match self.matrix {
             TransIsoMatrix::MooneyRivlin { c1, c2 } => (c1, c2, 0.0),
+            TransIsoMatrix::None => (0.0, 0.0, 0.0),
             TransIsoMatrix::VerondaWestmann { c1, c2 } => {
                 let w1 = c1 * c2 * (c2 * (i1 - 3.0)).exp();
                 (w1, -0.5 * c1 * c2, c2 * w1)
@@ -1058,39 +1066,9 @@ impl TransIso {
         s
     }
 
-    /// FEFiberExpLinearUC::DevFiberStress: dev(sn / J a ⊗ a) for λ~ >= 1
-    fn fiber_t(&self, f: &Mat3, pt: &Point) -> Option<([f64; 3], Mat3, f64, f64)> {
-        let (a, lamd, j) = self.fiber(f, pt);
-        if lamd < 1.0 {
-            return None;
-        }
-        let (sn, cn) = self.fiber_coefs(lamd);
-        let mut t = [[0.0; 3]; 3];
-        for i in 0..3 {
-            for k in 0..3 {
-                t[i][k] = a[i] * a[k] * (sn / j);
-            }
-        }
-        Some((a, t, cn, j))
-    }
-}
-
-#[allow(clippy::needless_range_loop)]
-impl Uncoupled for TransIso {
-    fn dev_stress(&self, f: &Mat3, pt: &Point) -> Mat3 {
-        let mut s = self.matrix_dev_stress(f);
-        if let Some((_, t, _, _)) = self.fiber_t(f, pt) {
-            let fs = dev(&t);
-            for i in 0..3 {
-                for k in 0..3 {
-                    s[i][k] += fs[i][k];
-                }
-            }
-        }
-        s
-    }
-
-    fn dev_tangent(&self, f: &Mat3, pt: &Point) -> Tens4 {
+    /// the matrix's deviatoric tangent
+    #[allow(clippy::needless_range_loop)]
+    fn matrix_dev_tangent(&self, f: &Mat3) -> Tens4 {
         let (b, j) = MooneyRivlin::dev_b(f);
         let ji = 1.0 / j;
         let b2 = mul(&b, &b);
@@ -1141,6 +1119,49 @@ impl Uncoupled for TransIso {
                 }
             }
         }
+        c
+    }
+
+    /// FEFiberExpLinearUC::DevFiberStress: dev(sn / J a ⊗ a) for λ~ >= 1
+    fn fiber_t(&self, f: &Mat3, pt: &Point) -> Option<([f64; 3], Mat3, f64, f64)> {
+        let (a, lamd, j) = self.fiber(f, pt);
+        if lamd < 1.0 {
+            return None;
+        }
+        let (sn, cn) = self.fiber_coefs(lamd);
+        let mut t = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for k in 0..3 {
+                t[i][k] = a[i] * a[k] * (sn / j);
+            }
+        }
+        Some((a, t, cn, j))
+    }
+}
+
+#[allow(clippy::needless_range_loop)]
+impl Uncoupled for TransIso {
+    fn dev_stress(&self, f: &Mat3, pt: &Point) -> Mat3 {
+        let mut s = match self.matrix {
+            TransIsoMatrix::None => [[0.0; 3]; 3],
+            _ => self.matrix_dev_stress(f),
+        };
+        if let Some((_, t, _, _)) = self.fiber_t(f, pt) {
+            let fs = dev(&t);
+            for i in 0..3 {
+                for k in 0..3 {
+                    s[i][k] += fs[i][k];
+                }
+            }
+        }
+        s
+    }
+
+    fn dev_tangent(&self, f: &Mat3, pt: &Point) -> Tens4 {
+        let mut c = match self.matrix {
+            TransIsoMatrix::None => [[[[0.0; 3]; 3]; 3]; 3],
+            _ => self.matrix_dev_tangent(f),
+        };
         // FEFiberExpLinearUC::DevFiberTangent
         if let Some((a, t, cn, j)) = self.fiber_t(f, pt) {
             let trt = t[0][0] + t[1][1] + t[2][2];
@@ -1531,7 +1552,17 @@ fn fiber_dir(fib: &Node) -> Result<FiberDir, String> {
 
 /// Build a material from a `.feb` material definition.
 pub fn from_model(m: &Material) -> Result<Box<dyn ElasticMaterial>, String> {
-    from_tree(&m.tree)
+    let mat = from_tree(&m.tree)?;
+    if mat.uncoupled().is_some() {
+        let k = m.tree.child("k").and_then(|c| c.value()).unwrap_or(0.0);
+        if k <= 0.0 {
+            return Err(format!(
+                "material '{}': K must be a positive number",
+                m.tree.attr("type").unwrap_or("")
+            ));
+        }
+    }
+    Ok(mat)
 }
 
 fn from_tree(t: &Node) -> Result<Box<dyn ElasticMaterial>, String> {
@@ -1656,6 +1687,129 @@ fn from_tree(t: &Node) -> Result<Box<dyn ElasticMaterial>, String> {
             }
             Ok(Box::new(Mixture { axes, parts }))
         }
+        "uncoupled fiber-exp-linear" => {
+            if t.child("mat_axis").is_some() {
+                return Err(format!("{kind}: invalid tag <mat_axis>"));
+            }
+            // the fiber property has no default (FEElasticFiberMaterialUC)
+            let dir = fiber_dir(
+                t.child("fiber")
+                    .ok_or("uncoupled fiber-exp-linear: missing <fiber>")?,
+            )?;
+            Ok(Box::new(TransIso {
+                matrix: TransIsoMatrix::None,
+                c3: opt("c3", 0.0),
+                c4: opt("c4", 0.0),
+                c5: opt("c5", 0.0),
+                lam1: opt("lambda", 1.0),
+                dir,
+                vol: Volumetric::from_tree(t, kind)?,
+            }))
+        }
+        "uncoupled solid mixture" => {
+            let axes = mat_axis(t)?;
+            let parts = t
+                .children_named("solid")
+                .map(from_tree)
+                .collect::<Result<Vec<_>, _>>()?;
+            // FEUncoupledElasticMixture::AddMaterial takes uncoupled components only
+            if parts.iter().any(|p| p.uncoupled().is_none()) {
+                return Err(
+                    "uncoupled solid mixture: every component must be an uncoupled material".into(),
+                );
+            }
+            if parts.iter().any(|p| p.point_vector()) {
+                return Err(
+                    "uncoupled solid mixture: \"user\" or \"local\" fibers in a component are not supported yet"
+                        .into(),
+                );
+            }
+            if parts.iter().any(|p| p.local_axes()) {
+                return Err(
+                    "uncoupled solid mixture: a component's local mat_axis is not supported yet"
+                        .into(),
+                );
+            }
+            Ok(Box::new(UncoupledMixture {
+                axes,
+                parts,
+                vol: Volumetric::from_tree(t, kind)?,
+            }))
+        }
         k => Err(format!("material type '{k}' is not supported yet")),
+    }
+}
+
+/// FEBio "uncoupled solid mixture" (FEUncoupledElasticMixture): the sum of the components'
+/// deviatoric stresses and tangents (component weights 1), with the mixture's own
+/// volumetric energy (a component's `k` is ignored, as FEBio does after a warning)
+pub struct UncoupledMixture {
+    pub axes: Option<MatAxis>,
+    pub parts: Vec<Box<dyn ElasticMaterial>>,
+    pub vol: Volumetric,
+}
+
+impl Uncoupled for UncoupledMixture {
+    fn dev_stress(&self, f: &Mat3, pt: &Point) -> Mat3 {
+        let mut s = [[0.0; 3]; 3];
+        for p in &self.parts {
+            let sp = p
+                .uncoupled()
+                .expect("uncoupled component")
+                .dev_stress(f, pt);
+            for (x, y) in s.iter_mut().flatten().zip(sp.iter().flatten()) {
+                *x += y;
+            }
+        }
+        s
+    }
+    fn dev_tangent(&self, f: &Mat3, pt: &Point) -> Tens4 {
+        let mut c = [[[[0.0; 3]; 3]; 3]; 3];
+        for p in &self.parts {
+            let cp = p
+                .uncoupled()
+                .expect("uncoupled component")
+                .dev_tangent(f, pt);
+            for (x, y) in c
+                .iter_mut()
+                .flatten()
+                .flatten()
+                .flatten()
+                .zip(cp.iter().flatten().flatten().flatten())
+            {
+                *x += y;
+            }
+        }
+        c
+    }
+    fn uj(&self, j: f64) -> f64 {
+        self.vol.uj(j)
+    }
+    fn ujj(&self, j: f64) -> f64 {
+        self.vol.ujj(j)
+    }
+}
+
+impl ElasticMaterial for UncoupledMixture {
+    fn stress(&self, f: &Mat3, pt: &Point) -> Mat3 {
+        uncoupled_stress(self, f, pt)
+    }
+    fn tangent(&self, f: &Mat3, pt: &Point) -> Tens4 {
+        uncoupled_tangent(self, f, pt)
+    }
+    fn uncoupled(&self) -> Option<&dyn Uncoupled> {
+        Some(self)
+    }
+    fn local_cs(&self, x0: &[[f64; 3]]) -> Mat3 {
+        self.axes.as_ref().map_or(I3, |a| a.eval(x0))
+    }
+    fn mat_axis_property(&self) -> bool {
+        true
+    }
+    fn own_mat_axis(&self) -> bool {
+        self.axes.is_some()
+    }
+    fn local_axes(&self) -> bool {
+        matches!(self.axes, Some(MatAxis::Local(_)))
     }
 }
