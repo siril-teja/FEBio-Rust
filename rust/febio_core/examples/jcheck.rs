@@ -104,7 +104,15 @@ fn main() {
                             r0[k] += h * x0[a][k];
                         }
                     }
-                    let sg = mat.stress(f, &Point { q, r0, a: [0.0; 3] });
+                    let sg = mat.stress(
+                        f,
+                        &Point {
+                            q,
+                            r0,
+                            a: [0.0; 3],
+                            hist: 0.0,
+                        },
+                    );
                     for (row, srow) in s.iter_mut().zip(sg.iter()) {
                         for (v, w) in row.iter_mut().zip(srow.iter()) {
                             *v += w / ng as f64;

@@ -21,6 +21,7 @@
 //! 4.5b: `mat_axis` (`vector`, `local`) and per-element axes from
 //! `<MeshData><ElementData type="mat_axis">`; `local` and `spherical` fiber generators.
 //! 4.5c: uncoupled solid mixtures and the uncoupled fiber-exp-linear fiber.
+//! 4.4d: elastic damage (coupled and uncoupled) and fiber-pow-linear fibers ([`damage`]).
 //!
 //! 4.6: [`loadcurve`] (FEBio point curves), [`spring`] (linear and nonlinear springs of the
 //! `<Discrete>` section), [`surface`] (surface facets, follower pressure loads with
@@ -46,6 +47,7 @@
 pub mod connectors;
 pub mod constraints;
 pub mod contact;
+pub mod damage;
 pub mod element;
 pub mod feb;
 pub mod forces;

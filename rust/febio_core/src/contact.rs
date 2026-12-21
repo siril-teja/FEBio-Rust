@@ -1922,6 +1922,7 @@ pub fn auto_penalty_facet(
             q: mat.local_cs(&x0),
             r0,
             a: [0.0; 3],
+            hist: 0.0,
         },
     );
     // FEBio's Voigt storage (xx, yy, zz, xy, yz, xz), inverted as a plain 6x6 matrix
