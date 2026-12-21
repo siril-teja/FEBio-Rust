@@ -1160,6 +1160,11 @@ impl TransIso {
 
     /// FEFiberExpLinearUC::DevFiberStress: dev(sn / J a ⊗ a) for λ~ >= 1
     fn fiber_t(&self, f: &Mat3, pt: &Point) -> Option<([f64; 3], Mat3, f64, f64)> {
+        // no fiber (isotropic Veronda-Westmann: c3 = c5 = 0, where FEBio's c3 = 0 rule
+        // would divide 0 by 0)
+        if self.c3 == 0.0 && self.c5 == 0.0 {
+            return None;
+        }
         let (a, lamd, j) = self.fiber(f, pt);
         if lamd < 1.0 {
             return None;
@@ -1702,6 +1707,25 @@ fn from_tree(t: &Node) -> Result<Box<dyn ElasticMaterial>, String> {
                 c5: opt("c5", 0.0),
                 lam1: opt("lam_max", 1.0),
                 dir,
+                vol: Volumetric::from_tree(t, kind)?,
+            }))
+        }
+        "Veronda-Westmann" => {
+            // FEVerondaWestmann: the matrix of trans iso Veronda-Westmann with the same
+            // operations, and no fiber (c3 = c5 = 0)
+            if t.child("fiber").is_some() {
+                return Err(format!("{kind}: invalid tag <fiber>"));
+            }
+            Ok(Box::new(TransIso {
+                matrix: TransIsoMatrix::VerondaWestmann {
+                    c1: opt("c1", 0.0),
+                    c2: opt("c2", 0.0),
+                },
+                c3: 0.0,
+                c4: 0.0,
+                c5: 0.0,
+                lam1: 1.0,
+                dir: FiberDir::Fixed([1.0, 0.0, 0.0]),
                 vol: Volumetric::from_tree(t, kind)?,
             }))
         }

@@ -12,6 +12,17 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.21.0] - 2026-12-21
+
+### Added
+- **Single-step `<Step>`** (ROADMAP 4.1e): a `<Step>` holding one `<step>`, the layout FEBio Studio writes, is the whole analysis; its sections are merged into the model-level ones (the step's `<Control>` entries replace the model-level ones; its boundary conditions, loads and contact follow the model-level ones, as FEBio applies them). Several steps are still refused.
+- **`logSolve`**: FESolidSolver2's logarithmic residual transform (Aggarwal), applied after the first time step as FEBio does. It was accepted and ignored before.
+- **`Veronda-Westmann`** (ROADMAP 4.4e): FEBio's isotropic uncoupled Veronda-Westmann, the matrix of `trans iso Veronda-Westmann` with the same operations.
+- Test suite: mi35 (single step, `logSolve`, Veronda-Westmann) matches FEBio's gold standard exactly and joins the CI `--check` list; oi01 and oi03 (no gold standard) give this repository's C++ FEBio's iterations and convergence norms exactly. 89 of 552 models run; 79 of the 84 with a gold standard are identical.
+
+### Fixed
+- `Control <arc_length>` > 0 (arc-length continuation) is refused; it was ignored.
+
 ## [3.20.0] - 2026-12-21
 
 ### Added

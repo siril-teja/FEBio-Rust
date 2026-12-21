@@ -79,6 +79,9 @@ pub struct Control {
     /// with full Newton, `max_ups` = 0)
     pub reform_augment: bool,
     pub reform_each_time_step: bool,
+    /// `logSolve`: FESolidSolver2's logarithmic residual transform (Aggarwal) after the
+    /// first time step
+    pub log_solve: bool,
     pub symmetric: bool,
     /// `symmetric_stiffness` = "preferred": symmetric unless a load or contact interface
     /// sets its own `symmetric_stiffness` to 0 (FEBio's `FESolver::PreferredMatrixType`)
@@ -115,6 +118,7 @@ impl Default for Control {
             symmetric_preferred: false,
             stepper: None,
             reform_augment: false,
+            log_solve: false,
             three_field_hex: true,
             three_field_tet: false,
         }
@@ -262,6 +266,13 @@ impl Control {
                 }
                 "solver" => self.read(k)?,
                 "reform_augment" => self.reform_augment = flag(v)?,
+                "logSolve" => self.log_solve = flag(v)?,
+                // arc-length continuation is not implemented
+                "arc_length" => {
+                    if num(k)? > 0.0 {
+                        return Err("Control <arc_length> > 0 not supported".into());
+                    }
+                }
                 "use_three_field_hex" => self.three_field_hex = flag(v)?,
                 "use_three_field_tet" => self.three_field_tet = flag(v)?,
                 "time_stepper" => {
@@ -297,8 +308,6 @@ impl Control {
                 | "check_zero_diagonal"
                 | "zero_diagonal_tol"
                 | "force_partition"
-                | "logSolve"
-                | "arc_length"
                 | "arc_length_scale"
                 | "alpha"
                 | "beta"
@@ -2308,6 +2317,9 @@ impl<'a> StaticSolver<'a> {
         }
         let t1 = Instant::now();
         self.prof.res_elems += (t1 - t0).as_secs_f64();
+        // FESolidSolver2::Residual: the internal forces, kept for logSolve once a time
+        // step has completed
+        let fint = (self.ctrl.log_solve && !self.steps.is_empty()).then(|| r.clone());
         let mut fs = vec![[0.0; 3]; x.len()];
         self.springs.internal_forces(&self.m.nodes, &x, &mut fs);
         let fc = self.contact_forces(&x);
@@ -2369,6 +2381,20 @@ impl<'a> StaticSolver<'a> {
                 }
             }
             self.react = Some(react);
+        }
+        if let Some(fi) = fint {
+            // R_i <- -Fint_i ln((Fint_i - R_i) / Fint_i) where that is defined
+            const TOL: f64 = 1e-8;
+            let mut used = false;
+            for (ri, &f) in r.iter_mut().zip(&fi) {
+                if (*ri - f).abs() > TOL && f.abs() > TOL && (f - *ri) / f > 0.0 {
+                    *ri = -f * ((f - *ri) / f).ln();
+                    used = true;
+                }
+            }
+            if used && self.logging() {
+                self.note("Log method used\n");
+            }
         }
         self.prof.res_other += t2.elapsed().as_secs_f64();
         if r.iter().any(|v| v.is_nan()) {

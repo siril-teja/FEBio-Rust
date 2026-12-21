@@ -98,6 +98,15 @@ fn mats() -> Vec<(&'static str, Box<dyn ElasticMaterial>)> {
             Box::new(ti(true, 1.5, FiberDir::Fixed([0.0, 0.0, 1.0]))),
         ),
         (
+            "Veronda-Westmann (isotropic: no fiber)",
+            Box::new(TransIso {
+                c3: 0.0,
+                c4: 0.0,
+                c5: 0.0,
+                ..ti(true, 1.0, FiberDir::Fixed([1.0, 0.0, 0.0]))
+            }),
+        ),
+        (
             "TI Veronda-Westmann element fiber",
             Box::new(ti(true, 1.5, FiberDir::Map)),
         ),

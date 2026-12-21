@@ -215,3 +215,55 @@ fn broyden_matches_bfgs_equilibrium() {
         }
     }
 }
+
+/// a `<Step>` with one `<step>` is the whole analysis: the same results as the flat file
+/// (its `<Control>` entries replace the model-level ones, its sections follow them)
+#[test]
+fn single_step_is_flattened() {
+    let flat = cube(1.2, "");
+    let control =
+        flat[flat.find("<Control>").unwrap()..flat.find("</Control>").unwrap() + 10].to_string();
+    let bc_start = flat.find("<bc name=\"d\"").unwrap();
+    let bc_end = bc_start + flat[bc_start..].find("</bc>").unwrap() + 5;
+    let bc = flat[bc_start..bc_end].to_string();
+    let stepped = flat
+        .replace(&control, "<Control><time_steps>2</time_steps></Control>")
+        .replace(&bc, "")
+        .replace(
+            "<LoadData>",
+            &format!(
+                "<Step><step id=\"1\">{control}<Boundary>{bc}</Boundary></step></Step><LoadData>"
+            ),
+        );
+    let solve = |txt: &str| {
+        let m = read_str(txt).unwrap();
+        assert!(m.section("Step").is_none());
+        let mut s = StaticSolver::new(&m, 1).unwrap();
+        assert_eq!(s.ctrl.time_steps, 4);
+        s.solve().unwrap();
+        s.u.clone()
+    };
+    let (a, b) = (solve(&flat), solve(&stepped));
+    assert!(a
+        .iter()
+        .flatten()
+        .zip(b.iter().flatten())
+        .all(|(x, y)| x.to_bits() == y.to_bits()));
+    // several steps stay refused
+    let two = stepped.replace("</step></Step>", "</step><step id=\"2\"></step></Step>");
+    let m = read_str(&two).unwrap();
+    assert!(StaticSolver::new(&m, 1).err().unwrap().contains("<Step>"));
+}
+
+/// logSolve is applied, not ignored; arc-length continuation is refused
+#[test]
+fn log_solve_and_arc_length_controls() {
+    let m = read_str(&cube(1.2, "<logSolve>1</logSolve>")).unwrap();
+    assert!(Control::from_model(&m).unwrap().log_solve);
+    let mut s = StaticSolver::new(&m, 1).unwrap();
+    s.solve().unwrap();
+    let m = read_str(&cube(1.2, "<arc_length>1</arc_length>")).unwrap();
+    assert!(Control::from_model(&m).is_err());
+    let m = read_str(&cube(1.2, "<arc_length>0</arc_length>")).unwrap();
+    assert!(Control::from_model(&m).is_ok());
+}
