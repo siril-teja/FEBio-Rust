@@ -4,7 +4,7 @@ use febio_core::element::{det3, Mat3};
 use febio_core::material::{
     mat3d_ad, quat_round_trip, vector_axes, ElasticMaterial, FiberDir, FiberExpPow, HolmesMow,
     LocalAxes, MatAxis, Mixture, MooneyRivlin, NeoHookean, OrthoElastic, Point, TransIso,
-    TransIsoMatrix, Volumetric,
+    TransIsoMatrix, UncoupledMixture, Volumetric,
 };
 
 fn ortho() -> OrthoElastic {
@@ -87,6 +87,30 @@ fn mats() -> Vec<(&'static str, Box<dyn ElasticMaterial>)> {
         (
             "TI Veronda-Westmann element fiber",
             Box::new(ti(true, 1.5, FiberDir::Map)),
+        ),
+        (
+            "uncoupled fiber-exp-linear",
+            Box::new(TransIso {
+                matrix: TransIsoMatrix::None,
+                ..ti(false, 1.5, FiberDir::Fixed([0.3, 0.2, 1.0]))
+            }),
+        ),
+        (
+            "uncoupled mixture",
+            Box::new(UncoupledMixture {
+                axes: Some(MatAxis::Vector(vector_axes(
+                    [1.0, 0.5, 0.2],
+                    [0.0, 1.0, 0.0],
+                ))),
+                parts: vec![
+                    Box::new(mr(0)),
+                    Box::new(TransIso {
+                        matrix: TransIsoMatrix::None,
+                        ..ti(false, 1.02, FiberDir::Fixed([0.0, 0.0, 1.0]))
+                    }),
+                ],
+                vol: Volumetric { k: 20.0, model: 0 },
+            }),
         ),
         ("neo-Hookean", Box::new(NeoHookean { e: 3.4, v: 0.45 })),
         ("orthotropic", Box::new(ortho())),
