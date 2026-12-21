@@ -42,6 +42,9 @@ pub struct Point {
     /// the element's fiber vector from `<MeshData><ElementData type="fiber">` (unit; zero
     /// when the element has none)
     pub a: [f64; 3],
+    /// the largest damage criterion of the converged steps (FEDamageMaterialPoint::m_Emax;
+    /// zero for materials without history)
+    pub hist: f64,
 }
 
 impl Point {
@@ -51,6 +54,7 @@ impl Point {
             q: I3,
             r0: [0.0; 3],
             a: [0.0; 3],
+            hist: 0.0,
         }
     }
 }
@@ -102,6 +106,18 @@ pub trait ElasticMaterial: Send + Sync {
     fn local_axes(&self) -> bool {
         false
     }
+    /// strain energy density, where implemented (damage criteria)
+    fn sed(&self, _f: &Mat3, _pt: &Point) -> Option<f64> {
+        None
+    }
+    /// whether the material keeps a history value per point ([`Point::hist`])
+    fn history(&self) -> bool {
+        false
+    }
+    /// the value to fold into the history at a converged state (FEBio's Etrial)
+    fn criterion(&self, _f: &Mat3, _pt: &Point) -> f64 {
+        0.0
+    }
 }
 
 /// An uncoupled material (FEBio's FEUncoupledMaterial): sigma = dev part + U'(J) I with
@@ -128,7 +144,7 @@ pub struct Volumetric {
 }
 
 impl Volumetric {
-    fn from_tree(t: &Node, kind: &str) -> Result<Volumetric, String> {
+    pub(crate) fn from_tree(t: &Node, kind: &str) -> Result<Volumetric, String> {
         // FEUncoupledMaterial: k defaults to 0; only a top-level material needs k > 0
         // (checked in `from_model`); a component's k is ignored
         let k = match t.child("k") {
@@ -176,7 +192,7 @@ impl Volumetric {
 
 /// the coupled stress of an uncoupled material: U'(J) I + dev stress
 /// (FEUncoupledMaterial::Stress)
-fn uncoupled_stress(m: &dyn Uncoupled, f: &Mat3, pt: &Point) -> Mat3 {
+pub(crate) fn uncoupled_stress(m: &dyn Uncoupled, f: &Mat3, pt: &Point) -> Mat3 {
     let p = m.uj(det3(f));
     let mut s = m.dev_stress(f, pt);
     for (i, row) in s.iter_mut().enumerate() {
@@ -187,7 +203,7 @@ fn uncoupled_stress(m: &dyn Uncoupled, f: &Mat3, pt: &Point) -> Mat3 {
 
 #[allow(clippy::needless_range_loop)]
 /// FEUncoupledMaterial::Tangent: dev tangent + (I⊗I - 2 I4) p + I⊗I U''(J) J
-fn uncoupled_tangent(m: &dyn Uncoupled, f: &Mat3, pt: &Point) -> Tens4 {
+pub(crate) fn uncoupled_tangent(m: &dyn Uncoupled, f: &Mat3, pt: &Point) -> Tens4 {
     let j = det3(f);
     let p = m.uj(j);
     let mut c = m.dev_tangent(f, pt);
@@ -216,7 +232,7 @@ pub fn pressure_tangent(p: f64, c: &mut Tens4) {
     }
 }
 
-fn dev(t: &Mat3) -> Mat3 {
+pub(crate) fn dev(t: &Mat3) -> Mat3 {
     let tr = (t[0][0] + t[1][1] + t[2][2]) / 3.0;
     let mut d = *t;
     for (i, row) in d.iter_mut().enumerate() {
@@ -350,7 +366,7 @@ fn transpose(a: &Mat3) -> Mat3 {
     t
 }
 
-const I3: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+pub(crate) const I3: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// left Cauchy-Green tensor b = F F^T
 pub fn left_cauchy_green(f: &Mat3) -> Mat3 {
@@ -727,7 +743,7 @@ pub enum FiberDir {
     Spherical { center: [f64; 3], vector: [f64; 3] },
 }
 
-fn unit3(v: [f64; 3]) -> [f64; 3] {
+pub(crate) fn unit3(v: [f64; 3]) -> [f64; 3] {
     let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     if l != 0.0 {
         [v[0] / l, v[1] / l, v[2] / l]
@@ -1326,6 +1342,16 @@ impl ElasticMaterial for Mixture {
     fn local_axes(&self) -> bool {
         matches!(self.axes, Some(MatAxis::Local(_)))
     }
+    fn history(&self) -> bool {
+        self.parts.iter().any(|p| p.history())
+    }
+    fn criterion(&self, f: &Mat3, pt: &Point) -> f64 {
+        // one component with history at most (checked at input)
+        self.parts
+            .iter()
+            .find(|p| p.history())
+            .map_or(0.0, |p| p.criterion(f, pt))
+    }
 }
 
 /// a material's `mat_axis`
@@ -1469,7 +1495,7 @@ fn mat_axis(t: &Node) -> Result<Option<MatAxis>, String> {
 }
 
 /// a fiber generator (`<fiber type="...">`)
-fn fiber_dir(fib: &Node) -> Result<FiberDir, String> {
+pub(crate) fn fiber_dir(fib: &Node) -> Result<FiberDir, String> {
     Ok(match fib.attr("type") {
         Some("angles") => {
             // FESphericalAnglesVectorGenerator: angle * PI / 180
@@ -1680,6 +1706,11 @@ fn from_tree(t: &Node) -> Result<Box<dyn ElasticMaterial>, String> {
                         .into(),
                 );
             }
+            if parts.iter().filter(|p| p.history()).count() > 1 {
+                return Err(format!(
+                    "{kind}: more than one damage component is not supported yet"
+                ));
+            }
             if parts.iter().any(|p| p.local_axes()) {
                 return Err(
                     "solid mixture: a component's local mat_axis is not supported yet".into(),
@@ -1724,6 +1755,11 @@ fn from_tree(t: &Node) -> Result<Box<dyn ElasticMaterial>, String> {
                         .into(),
                 );
             }
+            if parts.iter().filter(|p| p.history()).count() > 1 {
+                return Err(format!(
+                    "{kind}: more than one damage component is not supported yet"
+                ));
+            }
             if parts.iter().any(|p| p.local_axes()) {
                 return Err(
                     "uncoupled solid mixture: a component's local mat_axis is not supported yet"
@@ -1736,7 +1772,8 @@ fn from_tree(t: &Node) -> Result<Box<dyn ElasticMaterial>, String> {
                 vol: Volumetric::from_tree(t, kind)?,
             }))
         }
-        k => Err(format!("material type '{k}' is not supported yet")),
+        k => crate::damage::from_tree(t, k, &from_tree)
+            .unwrap_or_else(|| Err(format!("material type '{k}' is not supported yet"))),
     }
 }
 
@@ -1811,5 +1848,15 @@ impl ElasticMaterial for UncoupledMixture {
     }
     fn local_axes(&self) -> bool {
         matches!(self.axes, Some(MatAxis::Local(_)))
+    }
+    fn history(&self) -> bool {
+        self.parts.iter().any(|p| p.history())
+    }
+    fn criterion(&self, f: &Mat3, pt: &Point) -> f64 {
+        // one component with history at most (checked at input)
+        self.parts
+            .iter()
+            .find(|p| p.history())
+            .map_or(0.0, |p| p.criterion(f, pt))
     }
 }

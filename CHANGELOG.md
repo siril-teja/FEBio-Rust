@@ -12,6 +12,14 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.19.0] - 2026-12-21
+
+### Added
+- **Elastic damage** (ROADMAP 4.4d): ports of FEDamageMaterial (`elastic damage`) and FEDamageMaterialUC (`uncoupled elastic damage`). Stress and tangent are the base material's scaled by 1 − D, D = Dmax·F(Ξ) with Ξ the largest criterion value reached at a converged state (updated at the start of each time step, as FEBio does). CDFs: Simo, log-normal, Weibull, step, quintic polynomial. Criteria: Simo, strain energy density, specific strain energy, von Mises stress, max shear stress, max normal stress, max normal Lagrange strain, octahedral shear strain. Principal values use a port of FEBio's symmetric eigen-solver, so criteria match to round-off.
+- **`fiber-pow-linear`** (FEElasticFiberPowLinear) and **`fiber-pow-linear-uncoupled`** (FEFiberPowLinearUC): power-law toe, linear beyond `lam0`; usable as damage base materials and mixture components.
+- Per-integration-point history storage in the solver for materials that need it.
+- Test suite: dm01–dm16 match FEBio's gold standards exactly in steps, iterations, residual evaluations and reformations (data within 2e-12) and are added to the CI `--check` list; their convergence norms equal this repository's C++ FEBio's to the printed digits (dm12–dm16 differ only in round-off tails of converged norms). 86 of 552 models run; 78 of the 83 with a gold standard are identical. dm17 needs shell thickness.
+
 ## [3.18.0] - 2026-12-21
 
 ### Added

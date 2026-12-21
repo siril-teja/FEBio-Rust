@@ -1,5 +1,6 @@
 //! Material tests (ROADMAP 4.4): stress-free reference state, small-strain limit, and the
 //! tangent against a finite-difference Truesdell rate of the Kirchhoff stress.
+use febio_core::damage::{eigen_sym, Cdf, Criterion, Damage, FiberPowLinear};
 use febio_core::element::{det3, Mat3};
 use febio_core::material::{
     mat3d_ad, quat_round_trip, vector_axes, ElasticMaterial, FiberDir, FiberExpPow, HolmesMow,
@@ -70,6 +71,18 @@ fn ti(vw: bool, lam1: f64, dir: FiberDir) -> TransIso {
     }
 }
 
+/// fiber-pow-linear with toe stretch lam0, coupled or uncoupled (k = 20)
+fn fpl(uc: bool, lam0: f64) -> FiberPowLinear {
+    FiberPowLinear {
+        e: 3.0,
+        lam0,
+        beta: 2.5,
+        tension_only: true,
+        dir: FiberDir::Fixed([0.2, 0.1, 1.0]),
+        vol: uc.then_some(Volumetric { k: 20.0, model: 0 }),
+    }
+}
+
 fn mats() -> Vec<(&'static str, Box<dyn ElasticMaterial>)> {
     vec![
         (
@@ -110,6 +123,36 @@ fn mats() -> Vec<(&'static str, Box<dyn ElasticMaterial>)> {
                     }),
                 ],
                 vol: Volumetric { k: 20.0, model: 0 },
+            }),
+        ),
+        ("fiber-pow-linear toe", Box::new(fpl(false, 1.5))),
+        ("fiber-pow-linear linear", Box::new(fpl(false, 1.01))),
+        ("fiber-pow-linear-uncoupled toe", Box::new(fpl(true, 1.5))),
+        (
+            "fiber-pow-linear-uncoupled linear",
+            Box::new(fpl(true, 1.01)),
+        ),
+        (
+            // a step CDF already passed: constant damage 0.4, so the secant tangent is exact
+            "elastic damage (saturated)",
+            Box::new(Damage {
+                base: Box::new(fpl(false, 1.5)),
+                cdf: Cdf::Step { mu: 1e-3 },
+                dmax: 0.4,
+                crit: Criterion::MaxNormalLagrangeStrain,
+                density: 1.0,
+                vol: None,
+            }),
+        ),
+        (
+            "uncoupled elastic damage (saturated)",
+            Box::new(Damage {
+                base: Box::new(fpl(true, 1.01)),
+                cdf: Cdf::Step { mu: 1e-3 },
+                dmax: 0.4,
+                crit: Criterion::MaxNormalLagrangeStrain,
+                density: 1.0,
+                vol: Some(Volumetric { k: 20.0, model: 0 }),
             }),
         ),
         ("neo-Hookean", Box::new(NeoHookean { e: 3.4, v: 0.45 })),
@@ -155,6 +198,7 @@ fn qrot() -> Point {
         q: [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]],
         r0: [1.5, -0.5, 2.0],
         a: [0.3, 0.2, 0.9],
+        hist: 0.0,
     }
 }
 
@@ -418,4 +462,74 @@ fn spherical_and_local_fibers() {
     let x0 = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [3.0, 4.0, 0.0]];
     assert_eq!(FiberDir::Local([1, 3]).local(&x0), Some([0.6, 0.8, 0.0]));
     assert_eq!(FiberDir::Fixed([1.0, 0.0, 0.0]).local(&x0), None);
+}
+
+#[test]
+fn damage_eigenvalues_and_cdfs() {
+    // FEBio's eigen_decomposition: ascending eigenvalues of a symmetric matrix
+    let a = [[2.0, 1.0, 0.0], [1.0, 2.0, 0.0], [0.0, 0.0, 5.0]];
+    let l = eigen_sym(&a);
+    for (x, y) in l.iter().zip([1.0, 3.0, 5.0]) {
+        assert!((x - y).abs() < 1e-14, "{l:?}");
+    }
+    let l = eigen_sym(&[[0.0; 3]; 3]);
+    assert_eq!(l, [0.0; 3]);
+    // CDFs: 0 at 0, increasing, bounded by 1
+    for c in [
+        Cdf::Simo { a: 0.03, b: 0.0 },
+        Cdf::LogNormal {
+            mu: 0.3,
+            sigma: 0.1,
+        },
+        Cdf::Weibull {
+            alpha: 5.0,
+            mu: 0.3,
+            ploc: 0.0,
+        },
+        Cdf::Step { mu: 0.3 },
+        Cdf::Quintic {
+            mumin: 0.1,
+            mumax: 0.5,
+        },
+    ] {
+        assert_eq!(c.cdf(0.0), 0.0, "{c:?}");
+        let mut prev = 0.0;
+        for i in 1..100 {
+            let v = c.cdf(i as f64 * 0.01);
+            assert!(v >= prev && v <= 1.0, "{c:?}");
+            prev = v;
+        }
+        assert!(prev > 0.95, "{c:?} {prev}");
+    }
+    // log-normal median at mu
+    let c = Cdf::LogNormal {
+        mu: 0.3,
+        sigma: 0.1,
+    };
+    assert!((c.cdf(0.3) - 0.5).abs() < 1e-15);
+}
+
+#[test]
+fn damage_uses_the_history() {
+    // D = Dmax F(max(Etrial, Emax)): a larger history gives more damage, never less
+    let m = Damage {
+        base: Box::new(fpl(false, 1.5)),
+        cdf: Cdf::Simo { a: 0.05, b: 0.0 },
+        dmax: 1.0,
+        crit: Criterion::MaxNormalLagrangeStrain,
+        density: 1.0,
+        vol: None,
+    };
+    let f = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.1]];
+    let p0 = Point::global();
+    let p1 = Point {
+        hist: 0.5,
+        ..Point::global()
+    };
+    let (s0, s1) = (m.stress(&f, &p0), m.stress(&f, &p1));
+    let sb = m.base.stress(&f, &p0);
+    assert!(sb[2][2] > 0.0);
+    assert!(s1[2][2] < s0[2][2] && s0[2][2] < sb[2][2]);
+    // E_zz = (1.1^2 - 1) / 2 = 0.105 is the criterion
+    assert!((m.criterion(&f, &p0) - 0.105).abs() < 1e-15);
 }

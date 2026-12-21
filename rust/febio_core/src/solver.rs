@@ -494,16 +494,43 @@ struct Block {
     g0: Vec<Vec<[f64; 3]>>,
     /// element fiber vectors (`<MeshData><ElementData type="fiber">`)
     fiber: Option<Vec<[f64; 3]>>,
+    /// history of each integration point, [e * gauss points + g] (damage: the largest
+    /// criterion of the converged steps), for materials that keep one
+    hist: Option<Vec<f64>>,
 }
 
 impl Block {
-    /// the material point of element e at reference position r0
-    fn point(&self, e: usize, q: &Mat3, r0: [f64; 3]) -> Point {
+    /// the material point g of element e at reference position r0
+    fn point(&self, e: usize, g: usize, q: &Mat3, r0: [f64; 3]) -> Point {
         Point {
             q: *q,
             r0,
             a: self.fiber.as_ref().map_or([0.0; 3], |f| f[e]),
+            hist: self
+                .hist
+                .as_ref()
+                .map_or(0.0, |h| h[e * self.tr.gauss_points() + g]),
         }
+    }
+
+    /// FEDamageMaterialPoint::Update at a step's start: fold the criterion at the
+    /// converged positions x into each point's history
+    fn commit_history(&mut self, x: &[[f64; 3]]) {
+        let Some(mut hist) = self.hist.take() else {
+            return;
+        };
+        let ng = self.tr.gauss_points();
+        let mut gr = [[0.0; 3]; MAXN];
+        for (e, (conn, q, r0)) in self.elems.iter().enumerate() {
+            let xt: Vec<[f64; 3]> = conn.iter().map(|&a| x[a]).collect();
+            for g in 0..ng {
+                let (f, _) = kinematics(&self.tr, &self.g0[e], &xt, g, &mut gr);
+                let pt = self.point(e, g, q, r0[g]);
+                let h = &mut hist[e * ng + g];
+                *h = h.max(self.mat.criterion(&f, &pt));
+            }
+        }
+        self.hist = Some(hist);
     }
 }
 
@@ -953,7 +980,7 @@ fn element_forces(b: &Block, e: usize, x: &[[f64; 3]]) -> Result<Vec<[f64; 3]>, 
         if det3(&f) <= 0.0 {
             return Err(StepError::NegativeJacobian);
         }
-        let s = point_stress(b, &f, &b.point(e, q, r0[g]), tf);
+        let s = point_stress(b, &f, &b.point(e, g, q, r0[g]), tf);
         if detj <= 0.0 {
             return Err(StepError::NegativeJacobian);
         }
@@ -985,7 +1012,7 @@ fn element_stiffness(b: &Block, e: usize, x: &[[f64; 3]]) -> Vec<f64> {
     let mut grad_n = vec![0.0; if tf.is_some() { m } else { 0 }];
     for g in 0..b.tr.gauss_points() {
         let (f, detj) = kinematics(&b.tr, &b.g0[e], xt, g, &mut gr);
-        let pt = b.point(e, q, r0[g]);
+        let pt = b.point(e, g, q, r0[g]);
         let (s, dm) = match (tf, b.mat.uncoupled()) {
             (Some((_, ep)), Some(um)) => {
                 let mut c = um.dev_tangent(&f, &pt);
@@ -1234,12 +1261,16 @@ impl<'a> StaticSolver<'a> {
                         .collect(),
                 );
             }
+            let mat_hist = mat
+                .history()
+                .then(|| vec![0.0; b.len() * tr.gauss_points()]);
             blocks.push(Block {
                 tr,
                 mat,
                 v0,
                 elems,
                 g0,
+                hist: mat_hist,
                 fiber,
             });
         }
@@ -2160,7 +2191,7 @@ impl<'a> StaticSolver<'a> {
                     let mut j = 0.0;
                     for g in 0..ng {
                         let (f, _) = kinematics(&b.tr, g0, &xt, g, &mut gr);
-                        let sg = point_stress(b, &f, &b.point(e, q, r0[g]), tf);
+                        let sg = point_stress(b, &f, &b.point(e, g, q, r0[g]), tf);
                         s[0] += sg[0][0];
                         s[1] += sg[1][1];
                         s[2] += sg[2][2];
@@ -2930,6 +2961,14 @@ impl<'a> StaticSolver<'a> {
         self.ntotref = 0;
         self.nrhs = 0;
         self.nups = 0;
+        // PreSolveUpdate of the damage points: Emax = max(Emax, Etrial) at the converged
+        // state the step starts from
+        if self.blocks.iter().any(|b| b.hist.is_some()) {
+            let x = self.positions();
+            for b in &mut self.blocks {
+                b.commit_history(&x);
+            }
+        }
         // PrepStep: prescribed increments; rigid bodies start from their current state
         self.ui_step = vec![0.0; self.neq];
         self.rprev = self.rigid.bodies.iter().map(|b| (b.rt, b.q)).collect();
@@ -3216,6 +3255,7 @@ impl<'a> StaticSolver<'a> {
                             q: qcs,
                             r0,
                             a: [0.0; 3],
+                            hist: 0.0,
                         },
                     );
                     for i in 0..3 {
