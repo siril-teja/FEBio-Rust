@@ -506,6 +506,8 @@ struct Block {
     /// history of each integration point, [e * gauss points + g] (damage: the largest
     /// criterion of the converged steps), for materials that keep one
     hist: Option<Vec<f64>>,
+    /// the time of the evaluation (FEBio's current time, for materials with per-point state)
+    time: f64,
 }
 
 impl Block {
@@ -519,6 +521,8 @@ impl Block {
                 .hist
                 .as_ref()
                 .map_or(0.0, |h| h[e * self.tr.gauss_points() + g]),
+            id: e * self.tr.gauss_points() + g,
+            t: self.time,
         }
     }
 
@@ -989,7 +993,12 @@ fn element_forces(b: &Block, e: usize, x: &[[f64; 3]]) -> Result<Vec<[f64; 3]>, 
         if det3(&f) <= 0.0 {
             return Err(StepError::NegativeJacobian);
         }
-        let s = point_stress(b, &f, &b.point(e, g, q, r0[g]), tf);
+        let pt = b.point(e, g, q, r0[g]);
+        // FEBio's UpdateSpecializedMaterialPoints, before the stress
+        if b.mat.has_state() {
+            b.mat.update_state(&f, &pt);
+        }
+        let s = point_stress(b, &f, &pt, tf);
         if detj <= 0.0 {
             return Err(StepError::NegativeJacobian);
         }
@@ -1283,6 +1292,9 @@ impl<'a> StaticSolver<'a> {
             let mat_hist = mat
                 .history()
                 .then(|| vec![0.0; b.len() * tr.gauss_points()]);
+            if mat.has_state() {
+                mat.init_state(b.len() * tr.gauss_points());
+            }
             blocks.push(Block {
                 tr,
                 mat,
@@ -1291,6 +1303,7 @@ impl<'a> StaticSolver<'a> {
                 g0,
                 hist: mat_hist,
                 fiber,
+                time: 0.0,
             });
         }
         let springs = Springs::from_model(m, &lcs)?;
@@ -2282,6 +2295,9 @@ impl<'a> StaticSolver<'a> {
     /// inverted elements
     fn residual(&mut self, t: f64) -> Result<Vec<f64>, StepError> {
         self.nrhs += 1;
+        for b in &mut self.blocks {
+            b.time = t;
+        }
         let t0 = Instant::now();
         let x = self.positions();
         let mut r = vec![0.0; self.neq];
@@ -2568,6 +2584,9 @@ impl<'a> StaticSolver<'a> {
     fn reform(&mut self, ui: &[f64], t: f64) -> Result<(), StepError> {
         if self.nref >= self.ctrl.max_refs {
             return Err(StepError::MaxReformations);
+        }
+        for b in &mut self.blocks {
+            b.time = t;
         }
         let t0 = Instant::now();
         let x = self.positions();
@@ -2997,6 +3016,11 @@ impl<'a> StaticSolver<'a> {
         self.ntotref = 0;
         self.nrhs = 0;
         self.nups = 0;
+        // per-point material state (reactive viscoelastic generations) as converged at the
+        // end of the last step (undoes a failed attempt)
+        for b in &self.blocks {
+            b.mat.rollback_state();
+        }
         // PreSolveUpdate of the damage points: Emax = max(Emax, Etrial) at the converged
         // state the step starts from
         if self.blocks.iter().any(|b| b.hist.is_some()) {
@@ -3299,6 +3323,8 @@ impl<'a> StaticSolver<'a> {
                             r0,
                             a: [0.0; 3],
                             hist: 0.0,
+                            id: 0,
+                            t: 0.0,
                         },
                     );
                     for i in 0..3 {
@@ -3496,6 +3522,9 @@ impl<'a> StaticSolver<'a> {
             }
             match self.quasin(t) {
                 Ok((niter, nref, nrhs)) => {
+                    for b in &self.blocks {
+                        b.mat.commit_state();
+                    }
                     self.rigid_newmark(t - saved.2);
                     self.steps.push(StepInfo {
                         time: t,

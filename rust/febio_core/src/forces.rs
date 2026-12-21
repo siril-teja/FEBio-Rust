@@ -42,6 +42,8 @@ pub fn internal_forces(m: &Model, x: &[[f64; 3]], f: &mut [[f64; 3]]) -> Result<
                         r0,
                         a: [0.0; 3],
                         hist: 0.0,
+                        id: 0,
+                        t: 0.0,
                     },
                 );
                 let (grads, detj) = tr.gradients(&xt, g);

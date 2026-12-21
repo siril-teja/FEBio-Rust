@@ -111,6 +111,8 @@ fn main() {
                             r0,
                             a: [0.0; 3],
                             hist: 0.0,
+                            id: 0,
+                            t: 0.0,
                         },
                     );
                     for (row, srow) in s.iter_mut().zip(sg.iter()) {
