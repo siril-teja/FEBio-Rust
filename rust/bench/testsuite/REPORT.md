@@ -120,14 +120,13 @@ Notes on models whose statistics differ:
 
 | models | first blocker |
 |---|---|
+| 88 | analysis 'dynamic' not supported (static only) |
 | 74 | <MeshData><ElementData type="shell thickness"> is not supported (only <ElementData type="fiber"> and type="mat_axis") |
-| 60 | analysis 'dynamic' not supported (static only) |
-| 31 | element type Penta6 is not supported yet |
 | 21 | <Step> is not supported by the solver yet |
-| 20 | analysis 'transient' not supported (static only) |
+| 21 | analysis 'transient' not supported (static only) |
 | 19 | material type 'reactive viscoelastic' is not supported yet |
 | 17 | <Initial> is not supported by the solver yet |
-| 14 | Control <vtol> not supported |
+| 16 | Control <vtol> not supported |
 | 14 | element type Hex20 is not supported yet |
 | 14 | material type 'reactive plasticity' is not supported yet |
 | 11 | <contact type="sliding-facet-on-facet"> not supported |

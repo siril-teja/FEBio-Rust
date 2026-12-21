@@ -106,6 +106,11 @@ pub trait ElasticMaterial: Send + Sync {
     fn local_axes(&self) -> bool {
         false
     }
+    /// largest element-local node number the material's `local` fiber or axes refer to
+    /// (0: none); the solver checks it against each element's node count
+    fn local_nodes(&self) -> usize {
+        0
+    }
     /// strain energy density, where implemented (damage criteria)
     fn sed(&self, _f: &Mat3, _pt: &Point) -> Option<f64> {
         None
@@ -620,6 +625,11 @@ impl ElasticMaterial for OrthoElastic {
     fn local_axes(&self) -> bool {
         self.local.is_some()
     }
+    fn local_nodes(&self) -> usize {
+        self.local
+            .as_ref()
+            .map_or(0, |a| a.n.iter().copied().max().unwrap_or(0))
+    }
 }
 
 /// Compressible Holmes-Mow (FEBio "Holmes-Mow", FEBioMech/FEHolmesMow.cpp).
@@ -791,6 +801,13 @@ fn quat_rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
 }
 
 impl FiberDir {
+    /// largest element-local node number of a `local` fiber (0: not local)
+    pub fn local_nodes(&self) -> usize {
+        match self {
+            FiberDir::Local(n) => n[0].max(n[1]),
+            _ => 0,
+        }
+    }
     /// FELocalVectorGenerator: unit vector from node n0 to node n1
     pub fn local(&self, x0: &[[f64; 3]]) -> Option<[f64; 3]> {
         match self {
@@ -976,6 +993,9 @@ impl ElasticMaterial for FiberExpPow {
     }
     fn point_vector(&self) -> bool {
         matches!(self.dir, FiberDir::Map | FiberDir::Local(_))
+    }
+    fn local_nodes(&self) -> usize {
+        self.dir.local_nodes()
     }
 }
 
@@ -1239,6 +1259,9 @@ impl ElasticMaterial for TransIso {
     fn point_vector(&self) -> bool {
         matches!(self.dir, FiberDir::Map | FiberDir::Local(_))
     }
+    fn local_nodes(&self) -> usize {
+        self.dir.local_nodes()
+    }
 }
 
 /// FEBio "local" material axes (FEMat3dLocalElementMap): built from element nodes
@@ -1341,6 +1364,12 @@ impl ElasticMaterial for Mixture {
     }
     fn local_axes(&self) -> bool {
         matches!(self.axes, Some(MatAxis::Local(_)))
+    }
+    fn local_nodes(&self) -> usize {
+        match &self.axes {
+            Some(MatAxis::Local(a)) => a.n.iter().copied().max().unwrap_or(0),
+            _ => 0,
+        }
     }
     fn history(&self) -> bool {
         self.parts.iter().any(|p| p.history())
@@ -1848,6 +1877,12 @@ impl ElasticMaterial for UncoupledMixture {
     }
     fn local_axes(&self) -> bool {
         matches!(self.axes, Some(MatAxis::Local(_)))
+    }
+    fn local_nodes(&self) -> usize {
+        match &self.axes {
+            Some(MatAxis::Local(a)) => a.n.iter().copied().max().unwrap_or(0),
+            _ => 0,
+        }
     }
     fn history(&self) -> bool {
         self.parts.iter().any(|p| p.history())

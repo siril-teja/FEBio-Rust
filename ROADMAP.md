@@ -81,6 +81,7 @@ Status: ✅ done · 🟡 partly done · 🔄 in progress · ⬜ planned · ➖ c
 | 4.1d | Broyden quasi-Newton (FEBio's `FEBroydenStrategy`; `qnmethod` 1 / `qn_method type="Broyden"`, FEBio's default for biphasic analyses) and the `max_buffer_size` / `cycle_buffer` controls for both methods: on the 21 test-suite models febio-rs runs, switched to Broyden, 18 give C++ FEBio's statistics exactly (`rust/bench/testsuite/qn_check.py`); co16, co20, co21 are round-off sensitive | ✅ 3.9.0 |
 | 4.2 | `.feb` reader (2.5 / 4.0) | ✅ |
 | 4.3 | Elements: hex8, tet4, tet10 | ✅ |
+| 4.3b | Elements: penta6 (FE_PENTA6G6, three-field with uncoupled materials as in FEBio) | ✅ 3.20.0 |
 | 4.4 | Materials: neo-Hookean, orthotropic elastic | ✅ |
 | 4.4b | Uncoupled materials (Mooney-Rivlin; FEBio's four `pressure_model` volumetric energies) and the three-field (mean dilatation) solid domain with FEBio's default domain selection | ✅ 3.12.0 |
 | 4.4c | `trans iso Mooney-Rivlin`, `trans iso Veronda-Westmann` (FEFiberExpLinearUC fiber); `<MeshData><ElementData type="fiber">` per-element fiber directions | ✅ 3.16.0 |

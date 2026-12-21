@@ -438,6 +438,9 @@ impl ElasticMaterial for FiberPowLinear {
     fn point_vector(&self) -> bool {
         matches!(self.dir, FiberDir::Map | FiberDir::Local(_))
     }
+    fn local_nodes(&self) -> usize {
+        self.dir.local_nodes()
+    }
     fn element_fibers(&self) -> bool {
         matches!(self.dir, FiberDir::Map)
     }
@@ -664,6 +667,9 @@ impl ElasticMaterial for Damage {
     }
     fn point_vector(&self) -> bool {
         self.base.point_vector()
+    }
+    fn local_nodes(&self) -> usize {
+        self.base.local_nodes()
     }
     fn history(&self) -> bool {
         true

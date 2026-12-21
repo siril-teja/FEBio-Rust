@@ -96,7 +96,7 @@ fn unsupported_element_types_are_refused() {
     let txt = cube(1.1, "");
     assert!(txt.contains("<Elements type=\"hex8\""));
     let mut m = read_str(&txt).unwrap();
-    for kind in [ElemType::Hex20, ElemType::Penta6, ElemType::Quad4] {
+    for kind in [ElemType::Hex20, ElemType::Pyra5, ElemType::Quad4] {
         m.blocks[0].kind = kind.clone();
         let e = StaticSolver::new(&m, 1).err().expect("must be refused");
         assert!(e.contains(&format!("element type {kind:?}")), "{e}");
