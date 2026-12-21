@@ -656,6 +656,23 @@ fn contact_surface(s: &StaticSolver, name: &str, x: &[[f64; 3]]) -> Option<Surfa
             }
             let force = c.surface_forces(&s.m.nodes, x)[k];
             let (mut gap, mut p, mut tr) = (Vec::new(), Vec::new(), Vec::new());
+            if c.f2f {
+                // FEFacetSlidingSurface: integration-point averages; the traction is
+                // -nu Ln (GetContactTraction)
+                for pts in &surf.pts {
+                    let n = pts.len() as f64;
+                    gap.push(pts.iter().map(|d| d.gap).sum::<f64>() / n);
+                    p.push(pts.iter().map(|d| d.ln).sum::<f64>() / n);
+                    let mut t = [0.0; 3];
+                    for d in pts {
+                        for (ti, ni) in t.iter_mut().zip(d.nu) {
+                            *ti -= ni * d.ln;
+                        }
+                    }
+                    tr.push([t[0] / n, t[1] / n, t[2] / n]);
+                }
+                return Some((force, gap, p, tr));
+            }
             for f in 0..surf.facets.len() {
                 let ln = surf.local_nodes(f);
                 let n = ln.len() as f64;

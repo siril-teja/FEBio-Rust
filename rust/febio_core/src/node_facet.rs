@@ -104,6 +104,9 @@ pub struct NodeSurface {
     lnode: Vec<Vec<usize>>,
     /// whether facet edge k has a neighbouring facet (FEElemElemList)
     neighbor: Vec<Vec<bool>>,
+    /// facet-on-facet: contact data at each facet's integration points (FEBio's default
+    /// surface rule); empty for node-on-facet
+    pub pts: Vec<Vec<NodePoint>>,
 }
 
 /// nodal integration rules (FE_QUAD4NI, FE_TRI3NI): points at the nodes
@@ -190,6 +193,7 @@ impl NodeSurface {
             nel,
             lnode,
             neighbor,
+            pts: Vec::new(),
         })
     }
 
@@ -329,6 +333,34 @@ impl NodeSurface {
             }
         }
         let (mn, _) = mn?;
+        if let Some(p) = self.project_patch(mn, x, tol, xs) {
+            return Some(p);
+        }
+        self.project_special(mn, x, tol, xs)
+    }
+
+    /// FEClosestPointProjection::Project(element, integration point, ...): the closest
+    /// surface node within the radius, its patch, then the special cases (the projected
+    /// facet belongs to the other surface: no self-projection check)
+    fn project_point(
+        &self,
+        x: &[f64; 3],
+        tol: f64,
+        rad: f64,
+        xs: &[[f64; 3]],
+    ) -> Option<(usize, [f64; 2], [f64; 3])> {
+        let r2 = rad * rad;
+        let mut mn: Option<(usize, f64)> = None;
+        for (i, &gi) in self.nodes.iter().enumerate() {
+            let d2 = norm2(&sub(&xs[gi], x));
+            if (r2 == 0.0 || d2 <= r2) && mn.is_none_or(|m| d2 < m.1) {
+                mn = Some((i, d2));
+            }
+        }
+        let (mn, _) = mn?;
+        if rad > 0.0 && norm2(&sub(x, &xs[self.nodes[mn]])).sqrt() > rad {
+            return None;
+        }
         if let Some(p) = self.project_patch(mn, x, tol, xs) {
             return Some(p);
         }
@@ -575,6 +607,8 @@ pub struct NodeOnFacet {
     normg0: f64,
     /// reference node positions (friction only)
     x0: Vec<[f64; 3]>,
+    /// FEFacet2FacetSliding (`sliding-facet-on-facet`): integration-point contact
+    pub f2f: bool,
 }
 
 fn flag(v: &str) -> Result<bool, String> {
@@ -604,7 +638,27 @@ impl NodeOnFacet {
             secondary,
             normg0: 0.0,
             x0: Vec::new(),
+            f2f: false,
         }
+    }
+
+    /// a facet-on-facet interface (FEFacet2FacetSliding): contact data at each facet's
+    /// integration points; friction is ignored, as FEBio does
+    pub fn facet_on_facet(
+        name: &str,
+        mut params: NodeFacetParams,
+        mut primary: NodeSurface,
+        mut secondary: NodeSurface,
+    ) -> Result<NodeOnFacet, String> {
+        params.mu = 0.0;
+        params.epsf = 0.0;
+        for s in [&mut primary, &mut secondary] {
+            let ng = crate::surface::FacetTraits::new(&s.kind)?.weights.len();
+            s.pts = vec![vec![NodePoint::default(); ng]; s.facets.len()];
+        }
+        let mut c = NodeOnFacet::new(name, params, primary, secondary);
+        c.f2f = true;
+        Ok(c)
     }
 
     /// set the reference node positions (needed with friction)
@@ -620,7 +674,8 @@ impl NodeOnFacet {
         };
         for c in sec.children_named("contact") {
             let ty = c.attr("type").unwrap_or("");
-            if ty != "sliding_with_gaps" && ty != "sliding-node-on-facet" {
+            let f2f = matches!(ty, "sliding-facet-on-facet" | "facet-to-facet sliding");
+            if !f2f && ty != "sliding_with_gaps" && ty != "sliding-node-on-facet" {
                 continue;
             }
             let name = c.attr("name").unwrap_or("").to_string();
@@ -639,6 +694,10 @@ impl NodeOnFacet {
                 NodeSurface::new(s, f)
             };
             let mut p = NodeFacetParams::default();
+            if f2f {
+                // FEFacet2FacetSliding's default augmentation tolerance
+                p.tolerance = 0.01;
+            }
             for k in &c.children {
                 let v = &k.text;
                 match k.name.as_str() {
@@ -655,9 +714,11 @@ impl NodeOnFacet {
                     "knmult" => p.knmult = num(k)?,
                     "fric_coeff" => p.mu = num(k)?,
                     "fric_penalty" => p.epsf = num(k)?,
-                    "ktmult" if num(k)? == 0.0 => {}
+                    "ktmult" if !f2f && num(k)? == 0.0 => {}
                     "seg_up" if num(k)? == 0.0 => {}
                     "node_reloc" | "update_penalty" if flag(v) == Ok(false) => {}
+                    "smooth_aug" if f2f && flag(v) == Ok(false) => {}
+                    "dxtol" if f2f && num(k)? == 0.0 => {}
                     o => {
                         return Err(format!(
                             "{ty} {name}: <{o}>{}</{o}> not supported",
@@ -665,6 +726,18 @@ impl NodeOnFacet {
                         ))
                     }
                 }
+            }
+            if f2f {
+                if p.knmult < 0.0 {
+                    return Err(format!("{ty} {name}: knmult < 0 not supported"));
+                }
+                if pn == sn {
+                    return Err(format!("{ty} {name}: self-contact not supported"));
+                }
+            }
+            if f2f {
+                out.push(NodeOnFacet::facet_on_facet(&name, p, surf(pn)?, surf(sn)?)?);
+                continue;
             }
             let fric = p.friction();
             let mut c = NodeOnFacet::new(&name, p, surf(pn)?, surf(sn)?);
@@ -688,6 +761,27 @@ impl NodeOnFacet {
     /// a node's penalty is the mean of its facets' auto penalties
     pub fn init_penalty(&mut self, m: &Model) -> Result<(), String> {
         if !self.params.auto_penalty {
+            return Ok(());
+        }
+        if self.f2f {
+            // FEFacet2FacetSliding::CalcAutoPenalty: the primary surface, and the
+            // secondary one with two_pass; one value per facet
+            let n = self.passes();
+            for s in [&mut self.primary, &mut self.secondary].into_iter().take(n) {
+                let traits = crate::surface::FacetTraits::new(&s.kind)?;
+                for f in 0..s.facets.len() {
+                    let e = crate::contact::auto_penalty_facet(
+                        m,
+                        &s.facets[f],
+                        &traits,
+                        &s.kind,
+                        None,
+                    )?;
+                    for d in s.pts[f].iter_mut() {
+                        d.eps = e;
+                    }
+                }
+            }
             return Ok(());
         }
         for s in [&mut self.primary, &mut self.secondary] {
@@ -717,6 +811,14 @@ impl NodeOnFacet {
     /// (FEBio's `Update`; segment updates every iteration)
     pub fn update(&mut self, x: &[[f64; 3]]) {
         let p = self.params.clone();
+        if self.f2f {
+            project_f2f(&mut self.primary, &self.secondary, x, &p);
+            if p.two_pass {
+                project_f2f(&mut self.secondary, &self.primary, x, &p);
+            }
+            self.update_pressures_f2f();
+            return;
+        }
         let x0 = &self.x0;
         project(&mut self.primary, &self.secondary, x0, x, &p);
         if p.two_pass {
@@ -754,6 +856,16 @@ impl NodeOnFacet {
     /// Add the contact forces to f (forces acting on the nodes: FEBio's residual
     /// contributions); x0 reference, x current positions
     pub fn add_forces(&self, x0: &[[f64; 3]], x: &[[f64; 3]], f: &mut [[f64; 3]]) {
+        if self.f2f {
+            for pass in 0..self.passes() {
+                self.f2f_point_forces(pass, x0, x, &mut |a, v, _| {
+                    for i in 0..3 {
+                        f[a][i] += v[i];
+                    }
+                });
+            }
+            return;
+        }
         let p = &self.params;
         for pass in 0..self.passes() {
             let (ss, ms) = if pass == 0 {
@@ -799,6 +911,20 @@ impl NodeOnFacet {
     /// rule)
     pub fn surface_forces(&self, x0: &[[f64; 3]], x: &[[f64; 3]]) -> [[f64; 3]; 2] {
         let mut out = [[0.0; 3]; 2];
+        if self.f2f {
+            // FEFacetSlidingSurface::GetContactForce: the sum of the nodal forces the
+            // last LoadVector put on each surface's nodes
+            for pass in 0..self.passes() {
+                self.f2f_point_forces(pass, x0, x, &mut |_, v, primary_side| {
+                    // pass 0: primary nodes on the primary surface; pass 1: swapped
+                    let k = if primary_side == (pass == 0) { 0 } else { 1 };
+                    for i in 0..3 {
+                        out[k][i] += v[i];
+                    }
+                });
+            }
+            return out;
+        }
         for (k, s) in [&self.primary, &self.secondary].into_iter().enumerate() {
             let (pts, w) = nodal_rule(&s.kind);
             for fi in 0..s.facets.len() {
@@ -837,6 +963,12 @@ impl NodeOnFacet {
     pub fn stiffness(&self, x0: &[[f64; 3]], x: &[[f64; 3]]) -> Vec<ContactMatrix> {
         let p = &self.params;
         let mut out = Vec::new();
+        if self.f2f {
+            for pass in 0..self.passes() {
+                self.f2f_stiffness(pass, x0, x, &mut out);
+            }
+            return out;
+        }
         for pass in 0..self.passes() {
             let (ss, ms) = if pass == 0 {
                 (&self.primary, &self.secondary)
@@ -871,6 +1003,9 @@ impl NodeOnFacet {
         let p = self.params.clone();
         if !p.laugon {
             return true;
+        }
+        if self.f2f {
+            return self.augment_f2f(naug);
         }
         let fric = p.friction();
         let both = || [&self.primary, &self.secondary];
@@ -1243,4 +1378,379 @@ fn node_stiffness(
         }
     }
     ke
+}
+
+// ---------------------------------------------------------------------------------------
+// Facet-on-facet sliding (FEBioMech/FEFacet2FacetSliding.cpp)
+
+/// FEFacet2FacetSliding::ProjectSurface (segment updates on, no node relocation): each
+/// integration point of ss keeps its secondary facet while its projection stays inside
+/// it, else searches again; normal and gap from the secondary facet. Points without a
+/// projection have zero gap and keep their multiplier.
+fn project_f2f(ss: &mut NodeSurface, ms: &NodeSurface, x: &[[f64; 3]], p: &NodeFacetParams) {
+    let tr = crate::surface::FacetTraits::new(&ss.kind).expect("facet traits");
+    for f in 0..ss.facets.len() {
+        for (j, h) in tr.h.iter().enumerate() {
+            let mut xg = [0.0; 3];
+            for (k, &a) in ss.facets[f].iter().enumerate() {
+                for i in 0..3 {
+                    xg[i] += x[a][i] * h[k];
+                }
+            }
+            let mut d = ss.pts[f][j];
+            let mut q = [0.0; 3];
+            if let Some(e) = d.pme {
+                let mut rs = d.rs;
+                q = ms.project_to_facet(e, &xg, &mut rs, x);
+                d.rs = rs;
+                if !ms.inside(&rs, p.search_tol) {
+                    d.pme = None;
+                }
+            }
+            if d.pme.is_none() {
+                d.rs = [0.0, 0.0];
+                if let Some((e, rs, qq)) = ms.project_point(&xg, p.search_tol, p.search_radius, x) {
+                    d.pme = Some(e);
+                    d.rs = rs;
+                    q = qq;
+                }
+            }
+            match d.pme {
+                Some(e) => {
+                    let (_, _, t0, t1) = ms.eval(e, d.rs[0], d.rs[1], x);
+                    d.nu = unit(cross(&t0, &t1));
+                    d.gap = -dot(&d.nu, &sub(&xg, &q));
+                }
+                None => d.gap = 0.0,
+            }
+            ss.pts[f][j] = d;
+        }
+    }
+}
+
+/// det J of facet f on the reference surface at each integration point
+fn ref_det_j(
+    s: &NodeSurface,
+    tr: &crate::surface::FacetTraits,
+    f: usize,
+    x0: &[[f64; 3]],
+) -> Vec<f64> {
+    (0..tr.weights.len())
+        .map(|j| {
+            let (mut dxr, mut dxs) = ([0.0; 3], [0.0; 3]);
+            for (k, &a) in s.facets[f].iter().enumerate() {
+                for i in 0..3 {
+                    dxr[i] += tr.hr[j][k] * x0[a][i];
+                    dxs[i] += tr.hs[j][k] * x0[a][i];
+                }
+            }
+            norm2(&cross(&dxr, &dxs)).sqrt()
+        })
+        .collect()
+}
+
+/// FEElement::project_to_nodes of a facet's integration-point values: the inverse of
+/// the shape-function matrix at the points (square for FEBio's default quad4 and tri3
+/// rules)
+fn project_to_nodes(tr: &crate::surface::FacetTraits, v: &[f64]) -> Vec<f64> {
+    let n = tr.h.len();
+    // Gauss-Jordan inverse of H[g][a], as FEBio's matrix::inverse
+    let mut a: Vec<Vec<f64>> = tr.h.clone();
+    let mut inv: Vec<Vec<f64>> = (0..n)
+        .map(|i| (0..n).map(|j| if i == j { 1.0 } else { 0.0 }).collect())
+        .collect();
+    for c in 0..n {
+        let piv = (c..n)
+            .max_by(|&i, &j| a[i][c].abs().total_cmp(&a[j][c].abs()))
+            .unwrap();
+        a.swap(c, piv);
+        inv.swap(c, piv);
+        let d = a[c][c];
+        for j in 0..n {
+            a[c][j] /= d;
+            inv[c][j] /= d;
+        }
+        for r in 0..n {
+            if r != c {
+                let m = a[r][c];
+                for j in 0..n {
+                    a[r][j] -= m * a[c][j];
+                    inv[r][j] -= m * inv[c][j];
+                }
+            }
+        }
+    }
+    // m_Hi = H^-1 maps point values to nodal values: ao[j] = sum_k Hi[j][k] ai[k]
+    (0..n)
+        .map(|j| (0..n).map(|k| inv[j][k] * v[k]).sum())
+        .collect()
+}
+
+impl NodeOnFacet {
+    /// FEFacet2FacetSliding::UpdateContactPressures (reported pressures only)
+    fn update_pressures_f2f(&mut self) {
+        let p = self.params.clone();
+        for pass in 0..self.passes() {
+            let (ss, ms) = if pass == 0 {
+                (&mut self.primary, &self.secondary)
+            } else {
+                (&mut self.secondary, &self.primary)
+            };
+            let mtr = crate::surface::FacetTraits::new(&ms.kind).expect("facet traits");
+            for f in 0..ss.pts.len() {
+                for j in 0..ss.pts[f].len() {
+                    let d = ss.pts[f][j];
+                    let mut ln = (d.lm + p.penalty * d.eps * d.gap).max(0.0);
+                    if let (true, Some(pme)) = (p.two_pass, d.pme) {
+                        let ti: Vec<f64> = ms.pts[pme]
+                            .iter()
+                            .map(|md| (md.lm + p.penalty * md.eps * md.gap).max(0.0))
+                            .collect();
+                        let tn = project_to_nodes(&mtr, &ti);
+                        let (h, _, _) = facet_shape(&ms.kind, d.rs[0], d.rs[1]);
+                        let l: f64 = h.iter().zip(&tn).map(|(a, b)| a * b).sum();
+                        ln += l.max(0.0);
+                    }
+                    ss.pts[f][j].ln = ln;
+                }
+            }
+        }
+    }
+
+    /// FEFacet2FacetSliding::LoadVector of one pass: calls cb(node, force, primary side)
+    /// for every node force in FEBio's order
+    fn f2f_point_forces(
+        &self,
+        pass: usize,
+        x0: &[[f64; 3]],
+        x: &[[f64; 3]],
+        cb: &mut dyn FnMut(usize, [f64; 3], bool),
+    ) {
+        let p = &self.params;
+        let (ss, ms) = if pass == 0 {
+            (&self.primary, &self.secondary)
+        } else {
+            (&self.secondary, &self.primary)
+        };
+        let _ = x;
+        let tr = crate::surface::FacetTraits::new(&ss.kind).expect("facet traits");
+        for f in 0..ss.facets.len() {
+            let det_j = ref_det_j(ss, &tr, f, x0);
+            for j in 0..tr.weights.len() {
+                let d = &ss.pts[f][j];
+                let Some(pme) = d.pme else { continue };
+                let (hm, _, _) = facet_shape(&ms.kind, d.rs[0], d.rs[1]);
+                let eps = p.penalty * d.eps;
+                let tn = (d.lm + eps * d.gap).max(0.0);
+                let sc = tn * det_j[j] * tr.weights[j];
+                for (k, &a) in ss.facets[f].iter().enumerate() {
+                    let h = tr.h[j][k];
+                    cb(
+                        a,
+                        [h * d.nu[0] * sc, h * d.nu[1] * sc, h * d.nu[2] * sc],
+                        true,
+                    );
+                }
+                for (k, &a) in ms.facets[pme].iter().enumerate() {
+                    let h = -hm[k];
+                    cb(
+                        a,
+                        [h * d.nu[0] * sc, h * d.nu[1] * sc, h * d.nu[2] * sc],
+                        false,
+                    );
+                }
+            }
+        }
+    }
+
+    /// FEFacet2FacetSliding::StiffnessMatrix of one pass
+    fn f2f_stiffness(
+        &self,
+        pass: usize,
+        x0: &[[f64; 3]],
+        x: &[[f64; 3]],
+        out: &mut Vec<ContactMatrix>,
+    ) {
+        let p = &self.params;
+        let (ss, ms) = if pass == 0 {
+            (&self.primary, &self.secondary)
+        } else {
+            (&self.secondary, &self.primary)
+        };
+        let knmult = p.knmult;
+        let tr = crate::surface::FacetTraits::new(&ss.kind).expect("facet traits");
+        let (grr, grs, gss) = shape_deriv2(&ms.kind);
+        for f in 0..ss.facets.len() {
+            let det_j = ref_det_j(ss, &tr, f, x0);
+            let ns = ss.facets[f].len();
+            for j in 0..tr.weights.len() {
+                let d = &ss.pts[f][j];
+                let Some(pme) = d.pme else { continue };
+                let nm = ms.facets[pme].len();
+                let nd = 3 * (ns + nm);
+                let hs = &tr.h[j];
+                let (r, s) = (d.rs[0], d.rs[1]);
+                let (hm, hmr, hms) = facet_shape(&ms.kind, r, s);
+                let nu = d.nu;
+                let mut g = d.gap;
+                if g.abs() < 1e-20 {
+                    g = 0.0;
+                }
+                let lm = d.lm;
+                let eps = p.penalty * d.eps;
+                let tn = (lm + eps * g).max(0.0);
+                let dtn = eps * if lm + eps * g >= 0.0 { 1.0 } else { 0.0 };
+                let mut n = vec![0.0; nd];
+                for k in 0..ns {
+                    for i in 0..3 {
+                        n[3 * k + i] = hs[k] * nu[i];
+                    }
+                }
+                for k in 0..nm {
+                    for i in 0..3 {
+                        n[3 * (k + ns) + i] = -hm[k] * nu[i];
+                    }
+                }
+                let w = tr.weights[j];
+                let mut ke = vec![vec![0.0; nd]; nd];
+                for k in 0..nd {
+                    for l in 0..nd {
+                        ke[k][l] = dtn * n[k] * n[l] * det_j[j] * w;
+                    }
+                }
+                if knmult > 0.0 {
+                    let rt: Vec<[f64; 3]> = ms.facets[pme].iter().map(|&a| x[a]).collect();
+                    let (mut tau1, mut tau2) = ([0.0; 3], [0.0; 3]);
+                    for k in 0..nm {
+                        for i in 0..3 {
+                            tau1[i] += hmr[k] * rt[k][i];
+                            tau2[i] += hms[k] * rt[k][i];
+                        }
+                    }
+                    let mut t1 = vec![0.0; nd];
+                    let mut t2 = vec![0.0; nd];
+                    let mut n1 = vec![0.0; nd];
+                    let mut n2 = vec![0.0; nd];
+                    for k in 0..ns {
+                        for i in 0..3 {
+                            t1[3 * k + i] = hs[k] * tau1[i];
+                            t2[3 * k + i] = hs[k] * tau2[i];
+                        }
+                    }
+                    for k in 0..nm {
+                        for i in 0..3 {
+                            t1[3 * (k + ns) + i] = -hm[k] * tau1[i];
+                            t2[3 * (k + ns) + i] = -hm[k] * tau2[i];
+                            n1[3 * (k + ns) + i] = -hmr[k] * nu[i];
+                            n2[3 * (k + ns) + i] = -hms[k] * nu[i];
+                        }
+                    }
+                    let m = metric(&tau1, &tau2);
+                    let mi = inv2(&m);
+                    let mut kc = [[0.0; 2]; 2];
+                    for k in 0..nm {
+                        let nr = dot(&nu, &rt[k]);
+                        kc[0][0] += nr * grr[k];
+                        kc[0][1] += nr * grs[k];
+                        kc[1][0] += nr * grs[k];
+                        kc[1][1] += nr * gss[k];
+                    }
+                    let a = [
+                        [m[0][0] + g * kc[0][0], m[0][1] + g * kc[0][1]],
+                        [m[1][0] + g * kc[1][0], m[1][1] + g * kc[1][1]],
+                    ];
+                    let det_a = a[0][0] * a[1][1] - a[0][1] * a[1][0];
+                    let mut d1 = vec![0.0; nd];
+                    let mut d2 = vec![0.0; nd];
+                    for k in 0..nd {
+                        d1[k] = (1.0 / det_a)
+                            * (a[1][1] * (t1[k] + g * n1[k]) - a[0][1] * (t2[k] + g * n2[k]));
+                        d2[k] = (1.0 / det_a)
+                            * (a[0][0] * (t2[k] + g * n2[k]) - a[0][1] * (t1[k] + g * n1[k]));
+                    }
+                    let mut nb1 = vec![0.0; nd];
+                    let mut nb2 = vec![0.0; nd];
+                    for k in 0..nd {
+                        nb1[k] = n1[k] - kc[0][1] * d2[k];
+                        nb2[k] = n2[k] - kc[0][1] * d1[k];
+                    }
+                    for k in 0..nd {
+                        for l in 0..nd {
+                            let mut sum = mi[0][0] * nb1[k] * nb1[l]
+                                + mi[0][1] * (nb1[k] * nb2[l] + nb2[k] * nb1[l])
+                                + mi[1][1] * nb2[k] * nb2[l];
+                            sum *= g;
+                            sum -= d1[k] * n1[l] + d2[k] * n2[l] + n1[k] * d1[l] + n2[k] * d2[l];
+                            sum += kc[0][1] * (d1[k] * d2[l] + d2[k] * d1[l]);
+                            sum *= tn * knmult;
+                            ke[k][l] += sum * det_j[j] * w;
+                        }
+                    }
+                }
+                let nodes: Vec<usize> = ss.facets[f]
+                    .iter()
+                    .chain(&ms.facets[pme])
+                    .copied()
+                    .collect();
+                out.push((nodes, ke));
+            }
+        }
+    }
+
+    /// FEFacet2FacetSliding::Augment (smooth_aug off)
+    fn augment_f2f(&mut self, naug: usize) -> bool {
+        let p = self.params.clone();
+        let both = [&self.primary, &self.secondary];
+        let norm_l0 = both
+            .iter()
+            .flat_map(|s| s.pts.iter().flatten())
+            .map(|d| d.lm * d.lm)
+            .sum::<f64>()
+            .sqrt();
+        let (mut norm_l1, mut normg1, mut ng) = (0.0, 0.0, 0usize);
+        for s in both {
+            for d in s.pts.iter().flatten() {
+                let l = (d.lm + p.penalty * d.eps * d.gap).max(0.0);
+                norm_l1 += l * l;
+                if d.gap > 0.0 {
+                    normg1 += d.gap * d.gap;
+                    ng += 1;
+                }
+            }
+        }
+        let ng = ng.max(1);
+        let norm_l1 = f64::sqrt(norm_l1);
+        let normg1 = (normg1 / ng as f64).sqrt();
+        if naug == 0 {
+            self.normg0 = 0.0;
+        }
+        let lnorm = if norm_l1 != 0.0 {
+            (norm_l1 - norm_l0).abs() / norm_l1
+        } else {
+            (norm_l1 - norm_l0).abs()
+        };
+        let gnorm = normg1;
+        let mut conv = true;
+        if p.tolerance > 0.0 && lnorm > p.tolerance {
+            conv = false;
+        }
+        if p.gaptol > 0.0 && gnorm > p.gaptol {
+            conv = false;
+        }
+        if p.minaug > naug {
+            conv = false;
+        }
+        if p.maxaug <= naug {
+            conv = true;
+        }
+        if !conv {
+            for s in [&mut self.primary, &mut self.secondary] {
+                for d in s.pts.iter_mut().flatten() {
+                    d.lm = (d.lm + p.penalty * d.eps * d.gap).max(0.0);
+                }
+            }
+        }
+        self.normg0 = normg1;
+        conv
+    }
 }

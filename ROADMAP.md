@@ -101,6 +101,7 @@ Status: ✅ done · 🟡 partly done · 🔄 in progress · ⬜ planned · ➖ c
 | 4.8b | Node-on-facet contact (`sliding_with_gaps`, used by 49F L1–L5 hybrid) | ✅ |
 | 4.8c | Coulomb friction, node-on-facet (`fric_coeff`, `fric_penalty`; FEBio's stick tangent, `ktmult` = 0): matches FEBio's gold standards on test-suite co17, co18, co20 | ✅ |
 | 4.8d | Coulomb friction for sliding-elastic (`fric_coeff`, `slip_tol`; FEBio's stick/slip return map, stick anchors, augmented traction multipliers and full slip tangent with knmult = 1): co45–co47 match FEBio's gold standards exactly; co44 (μ = 0.99) and co48 (round-off slip direction at first contact) are round-off sensitive, data within 2e-7 | ✅ 3.10.0 |
+| 4.8e | Facet-on-facet sliding contact (`sliding-facet-on-facet`; FEBio's Gauss-point projection, augmented Lagrangian, two-pass pressure projection, auto penalty and higher-order stiffness): co01, co13, co35 match FEBio's gold standards | ✅ 3.22.0 |
 | 4.9 | Log and `.xplt` output (FEBio Studio compatible; matches FEBio's files on 13 block models and 49F / 59F L4–L5) | ✅ |
 | 4.10 | Python bindings (PyO3, NumPy arrays): `febio_rs.core`, in-process solves with the GIL released | ✅ |
 | 4.11 | Gate: Finley models match C++ FEBio (all 16: same equations and iterations on every step, QoIs to ≤2.5e-8) | ✅ |

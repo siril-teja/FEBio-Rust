@@ -12,6 +12,11 @@ Every pull request into `main` bumps `VERSION` according to its [conventional-co
 
 The FEBio version this fork is based on (`FEBioLib/version.h`, currently 4.13.0) is upstream's and is not changed here.
 
+## [3.22.0] - 2026-12-21
+
+### Added
+- **Facet-on-facet sliding contact** (ROADMAP 4.8e): FEBio's `sliding-facet-on-facet` (`facet-to-facet sliding`) with Gauss-point closest-point projection, augmented Lagrangian, two-pass contact pressures projected to the facet Gauss points, auto penalty and the higher-order (`knmult`) stiffness. Test-suite co01, co13 and co35 match FEBio's gold standards (82 of 87 models with a gold standard identical). Friction parameters are ignored with FEBio's warning; self-contact, `knmult` < 0, `seg_up`, `node_reloc`, `update_penalty`, `smooth_aug` and `dxtol` are refused.
+
 ## [3.21.0] - 2026-12-21
 
 ### Added
